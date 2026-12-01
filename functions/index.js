@@ -311,3 +311,83 @@ exports.loginGuard = onRequest(
     res.json({ ok: true, customToken });
   }
 );
+
+const resetHits = new Map();
+
+function tooManyResets(studentId) {
+  const now = Date.now();
+  const prev = (resetHits.get(studentId) || []).filter((t) => now - t < 15 * 60 * 1000);
+  if (prev.length >= 8) {
+    resetHits.set(studentId, prev);
+    return true;
+  }
+  prev.push(now);
+  resetHits.set(studentId, prev);
+  return false;
+}
+
+exports.resetPassword = onRequest(
+  {
+    region: "asia-northeast3",
+    cors: true,
+    invoker: "public",
+    timeoutSeconds: 30,
+    memory: "256MiB",
+  },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "POST만 가능해요." });
+      return;
+    }
+    const studentId = String((req.body && req.body.studentId) || "").trim();
+    const schoolPassword = String((req.body && req.body.schoolPassword) || "");
+    const password = String((req.body && req.body.password) || "");
+    res.setHeader("Cache-Control", "no-store");
+    if (!/^\d{6,10}$/.test(studentId)) {
+      res.status(400).json({ error: "학번은 숫자 6~10자리로 입력해 주세요." });
+      return;
+    }
+    if (!schoolPassword.trim() || schoolPassword.length > 64) {
+      res.status(400).json({ error: "유세인트 비밀번호를 입력해 주세요." });
+      return;
+    }
+    if (password.length < 6 || password.length > 16) {
+      res.status(400).json({ error: "비밀번호는 6~16자리로 입력해 주세요." });
+      return;
+    }
+    if (tooManyResets(studentId)) {
+      res.status(429).json({ error: "시도가 너무 많아요. 15분 뒤에 다시 해 주세요." });
+      return;
+    }
+    try {
+      const auth = getAuth();
+      let user = null;
+      try {
+        user = await auth.getUserByEmail(`${studentId}@students.umbrella.app`);
+      } catch (err) {
+        if (!err || err.code !== "auth/user-not-found") throw err;
+      }
+      if (!user) {
+        res.status(404).json({ error: "가입된 학번이 아니에요." });
+        return;
+      }
+      const verified = await verifySsuStudent({ studentId, password: schoolPassword });
+      if (!verified.ok) {
+        res.status(401).json({ error: verified.error || "학번 또는 유세인트 비밀번호가 맞지 않아요." });
+        return;
+      }
+      await auth.updateUser(user.uid, { password });
+      const verifiedAt = Date.now();
+      await getFirestore().doc(`students/${user.uid}`).set({
+        lmsVerified: true,
+        lmsVerifiedAt: verifiedAt,
+        updated_at: verifiedAt,
+      }, { merge: true });
+      resetHits.delete(studentId);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("resetPassword", err && err.code ? err.code : "error");
+      res.status(500).json({ error: "비밀번호를 바꾸지 못했어요." });
+    }
+  }
+);

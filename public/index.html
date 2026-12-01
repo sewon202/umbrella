@@ -29,7 +29,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
-<link rel="stylesheet" href="/css/app.css?v=126">
+<link rel="stylesheet" href="/css/app.css?v=129">
 </head>
 <body class="auth-login no-tab">
 <main>
@@ -51,7 +51,10 @@
   </div>
   <div class="field login-reveal" data-reveal="4">
     <label for="pw">비밀번호</label>
-    <input id="pw" type="password" autocomplete="current-password" placeholder="6~16자리" maxlength="16">
+    <div class="pw-box">
+      <input id="pw" type="password" autocomplete="current-password" placeholder="6~16자리" maxlength="16">
+      <button type="button" class="pw-toggle" data-target="pw" aria-label="비밀번호 보기" aria-pressed="false"><svg class="pw-eye pw-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg><svg class="pw-eye pw-eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg></button>
+    </div>
   </div>
   <div class="field login-captcha" id="loginChallenge">
     <div id="loginTurnstile"></div>
@@ -61,6 +64,7 @@
   <div class="stack-gap login-reveal" data-reveal="5">
     <button class="btn" id="loginBtn" type="button">로그인</button>
     <p class="footer-link">처음인가요? <a href="#signup" id="goSignup">회원가입</a></p>
+    <p class="footer-link footer-link-next"><a href="#reset" id="goReset">비밀번호를 잊으셨나요?</a></p>
   </div>
 </section>
 
@@ -72,7 +76,7 @@
   <h1 class="hero-title login-reveal" data-reveal="1">
     <span class="login-reveal-line"><span>회원가입</span></span>
   </h1>
-  <p class="hero-sub login-reveal" data-reveal="2">학번과 이름만 있으면 바로 이용할 수 있어요.</p>
+  <p class="hero-sub login-reveal" data-reveal="2">학번, 이름, 이 앱에서 쓸 비밀번호를 입력해 주세요.</p>
 
   <div class="field login-reveal" data-reveal="3">
     <label for="joinSid">학번</label>
@@ -84,17 +88,67 @@
   </div>
   <div class="field login-reveal" data-reveal="5">
     <label for="joinPw">비밀번호</label>
-    <input id="joinPw" type="password" autocomplete="new-password" placeholder="6~16자리" maxlength="16">
+    <div class="pw-box">
+      <input id="joinPw" type="password" autocomplete="new-password" placeholder="6~16자리" maxlength="16">
+      <button type="button" class="pw-toggle" data-target="joinPw" aria-label="비밀번호 보기" aria-pressed="false"><svg class="pw-eye pw-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg><svg class="pw-eye pw-eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg></button>
+    </div>
   </div>
   <div class="field login-reveal" data-reveal="6">
     <label for="joinPw2">비밀번호 확인</label>
-    <input id="joinPw2" type="password" autocomplete="new-password" placeholder="한 번 더 입력" maxlength="16">
+    <div class="pw-box">
+      <input id="joinPw2" type="password" autocomplete="new-password" placeholder="한 번 더 입력" maxlength="16">
+      <button type="button" class="pw-toggle" data-target="joinPw2" aria-label="비밀번호 보기" aria-pressed="false"><svg class="pw-eye pw-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg><svg class="pw-eye pw-eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg></button>
+    </div>
   </div>
   <p class="err" id="joinErr" role="alert"></p>
 
   <div class="stack-gap login-reveal" data-reveal="7">
     <button class="btn" id="joinBtn" type="button">가입하기</button>
     <p class="footer-link">이미 계정이 있나요? <a href="#login" id="goLogin">로그인</a></p>
+  </div>
+</section>
+
+<section class="view" id="v-reset">
+  <div class="brand login-reveal" data-reveal="0">
+    <img class="brand-logo" src="/img/ssu-mark.png?v=41" alt="숭실대학교" width="76" height="32">
+    <div class="brand-text">숭실 우산 대여</div>
+  </div>
+  <h1 class="hero-title login-reveal" data-reveal="1">
+    <span class="login-reveal-line"><span>비밀번호</span></span>
+    <span class="login-reveal-line"><span>재설정</span></span>
+  </h1>
+  <p class="hero-sub login-reveal" data-reveal="2">유세인트 비밀번호로 재학생 인증을 마치면 새 비밀번호를 만들 수 있어요. 유세인트 비밀번호는 저장하지 않아요.</p>
+
+  <div class="field login-reveal" data-reveal="3">
+    <label for="resetSid">학번</label>
+    <input id="resetSid" inputmode="numeric" autocomplete="username" placeholder="예: 20240001">
+  </div>
+  <div class="field login-reveal" data-reveal="4">
+    <label for="resetLms">유세인트 비밀번호</label>
+    <div class="pw-box">
+      <input id="resetLms" type="password" autocomplete="off" placeholder="재학생 인증">
+      <button type="button" class="pw-toggle" data-target="resetLms" aria-label="비밀번호 보기" aria-pressed="false"><svg class="pw-eye pw-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg><svg class="pw-eye pw-eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg></button>
+    </div>
+  </div>
+  <div class="field login-reveal" data-reveal="5">
+    <label for="resetPw">새 비밀번호</label>
+    <div class="pw-box">
+      <input id="resetPw" type="password" autocomplete="new-password" placeholder="6~16자리" maxlength="16">
+      <button type="button" class="pw-toggle" data-target="resetPw" aria-label="비밀번호 보기" aria-pressed="false"><svg class="pw-eye pw-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg><svg class="pw-eye pw-eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg></button>
+    </div>
+  </div>
+  <div class="field login-reveal" data-reveal="6">
+    <label for="resetPw2">새 비밀번호 확인</label>
+    <div class="pw-box">
+      <input id="resetPw2" type="password" autocomplete="new-password" placeholder="한 번 더 입력" maxlength="16">
+      <button type="button" class="pw-toggle" data-target="resetPw2" aria-label="비밀번호 보기" aria-pressed="false"><svg class="pw-eye pw-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg><svg class="pw-eye pw-eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg></button>
+    </div>
+  </div>
+  <p class="err" id="resetErr" role="alert"></p>
+
+  <div class="stack-gap login-reveal" data-reveal="7">
+    <button class="btn" id="resetBtn" type="button">인증하고 변경하기</button>
+    <p class="footer-link"><a href="#login" id="goLoginFromReset">로그인으로 돌아가기</a></p>
   </div>
 </section>
 
@@ -123,7 +177,7 @@
       <li>보관함 번호를 골라 대여해요</li>
       <li>사용한 뒤 비어 있는 칸 어디에나 반납해요</li>
     </ol>
-    <p class="home-steps-note">24초 안에 반납하면 추가요금이 없어요.</p>
+    <p class="home-steps-note">48시간 안에 반납하면 추가요금이 없어요.</p>
   </div>
   <div class="home-due" id="homeDue" hidden>
     <p class="home-due-copy"><strong id="homeDueAmount">0원</strong>이 미납됐어요. 결제해야 다시 대여할 수 있어요.</p>
@@ -196,14 +250,14 @@
     <ol class="guide-steps">
       <li>대여소 QR 또는 5자리 코드로 보관함을 열어요</li>
       <li>비어 있지 않은 칸을 골라 우산을 꺼내요</li>
-      <li>정해진 시간 안에 반납하면 추가요금이 없어요</li>
+      <li>48시간 안에 반납하면 추가요금이 없어요</li>
       <li>시간이 지나면 추가요금이 생기고, 미납이면 다음 대여가 막혀요</li>
     </ol>
   </div>
   <div class="sheet guide-card vt-stagger" data-stagger="5">
     <h2 class="guide-title">요금 · 주의</h2>
     <ul class="guide-list">
-      <li>기본 대여 시간 안에 반납하면 추가 요금이 없어요</li>
+      <li>48시간 안에 반납하면 추가 요금이 없어요</li>
       <li>기한이 지나면 5분마다 1,000원이 붙어요</li>
       <li>보관함과 우산을 소중히 다뤄 주세요</li>
       <li>고장이나 이상이 있으면 홈의 고장 신고로 알려 주세요</li>
@@ -522,13 +576,13 @@
         <input id="payCvc" type="password" inputmode="numeric" autocomplete="cc-csc" maxlength="4" placeholder="123">
       </label>
       <label class="pg-field">
-        <span>비밀번호 끝 2자리</span>
+        <span>비밀번호 앞 2자리</span>
         <input id="payPw2" type="password" inputmode="numeric" autocomplete="off" maxlength="2" placeholder="••">
       </label>
     </div>
     <p class="err" id="payErr"></p>
     <button class="pg-pay-btn vt-stagger" id="paySubmit" data-stagger="7" type="submit">등록하기</button>
-    <p class="pg-fine vt-stagger" data-stagger="8">CVC와 비밀번호는 카드에 표시하지 않아요.</p>
+    <p class="pg-fine vt-stagger" data-stagger="8">CVC와 비밀번호 앞 2자리는 확인만 하고 저장하지 않아요.</p>
   </form>
 </section>
 
@@ -695,7 +749,7 @@
           <input id="payOverlayCvc" type="password" inputmode="numeric" autocomplete="cc-csc" maxlength="4" placeholder="123">
         </label>
         <label class="pg-field">
-          <span>비밀번호 끝 2자리</span>
+          <span>비밀번호 앞 2자리</span>
           <input id="payOverlayPw2" type="password" inputmode="numeric" autocomplete="off" maxlength="2" placeholder="••">
         </label>
       </div>
@@ -716,8 +770,8 @@
   </div>
 </div>
 
-<script src="/firebase-config.js?v=3"></script>
+<script src="/firebase-config.js?v=4"></script>
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
-<script type="module" src="/js/app.js?v=165"></script>
+<script type="module" src="/js/app.js?v=168"></script>
 </body>
 </html>

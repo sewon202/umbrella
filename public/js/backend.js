@@ -39,8 +39,8 @@ const cfg = window.UMBRELLA || {};
 const fb = cfg.firebase || {};
 export const MAX_HW_SLOT = (cfg.cost && cfg.cost.maxHwSlot) || 2;
 export const TOTAL_SLOTS = 6;
-/** 테스트용 임시 값. 원래는 48시간. */
-export const RENT_LIMIT_MS = 24 * 1000;
+/** 화면 문구는 48시간. 지금은 테스트용으로 48초. */
+export const RENT_LIMIT_MS = 48 * 1000;
 /** 48시간 초과 후: 5분마다 1,000원 */
 export const OVERDUE_FEE_WON = 1000;
 export const OVERDUE_FEE_UNIT_MS = 5 * 60 * 1000;
@@ -91,14 +91,21 @@ export function paymentMethodIssue(raw) {
   const nickname = String(raw.nickname || "").trim();
   const number = String(raw.number || "").replace(/\D/g, "");
   const expiry = String(raw.expiry || "").replace(/\D/g, "");
-  const cvc = String(raw.cvc || "").replace(/\D/g, "");
-  const pw2 = String(raw.pw2 || "").replace(/\D/g, "");
   if (!CARD_ISSUERS.includes(issuer)) return "카드사를 목록에서 선택해 주세요.";
   if (nickname.length > 20) return "카드 별명은 20자 안으로 입력해 주세요.";
   if (!/^\d{16}$/.test(number)) return "카드 번호 16자리를 입력해 주세요.";
   if (!/^(0[1-9]|1[0-2])\d{2}$/.test(expiry)) return "유효기간을 MM/YY로 입력해 주세요.";
+  return "";
+}
+
+/** 등록·결제 화면에서만 확인한다. 저장본에는 넣지 않는다. */
+export function paymentEntryIssue(raw) {
+  const base = paymentMethodIssue(raw);
+  if (base) return base;
+  const cvc = String(raw.cvc || "").replace(/\D/g, "");
+  const pw2 = String(raw.pw2 || "").replace(/\D/g, "");
   if (!/^\d{3,4}$/.test(cvc)) return "CVC 3~4자리를 입력해 주세요.";
-  if (!/^\d{2}$/.test(pw2)) return "비밀번호 끝 2자리를 입력해 주세요.";
+  if (!/^\d{2}$/.test(pw2)) return "비밀번호 앞 2자리를 입력해 주세요.";
   return "";
 }
 
@@ -108,8 +115,6 @@ export function paymentMethodView(raw) {
   const nickname = String(raw.nickname || "").trim() || issuer;
   const number = String(raw.number || "").replace(/\D/g, "");
   const expiry = String(raw.expiry || "").replace(/\D/g, "");
-  const cvc = String(raw.cvc || "").replace(/\D/g, "");
-  const pw2 = String(raw.pw2 || "").replace(/\D/g, "");
   return {
     id: String(raw.id || ""),
     issuer,
@@ -117,11 +122,21 @@ export function paymentMethodView(raw) {
     brand: issuer,
     number,
     expiry,
-    cvc,
-    pw2,
     last4: number.slice(-4),
     registeredAt: Number(raw.registeredAt) || Date.now(),
   };
+}
+
+function cardKeepsSecret(card) {
+  if (!card || typeof card !== "object") return false;
+  return String(card.cvc || "").replace(/\D/g, "").length > 0
+    || String(card.pw2 || "").replace(/\D/g, "").length > 0;
+}
+
+function walletKeepsSecret(source) {
+  const data = source || {};
+  if (cardKeepsSecret(data.paymentMethod)) return true;
+  return Array.isArray(data.paymentMethods) && data.paymentMethods.some(cardKeepsSecret);
 }
 
 export function newPaymentId() {
@@ -260,6 +275,10 @@ function createLocalBackend() {
     async signup(p) {
       validatePassword(p.password);
       return api("POST", "/api/signup", p);
+    },
+    async resetPassword(p) {
+      validatePassword(p.password);
+      return api("POST", "/api/password-reset", p);
     },
     async login({ studentId, password, turnstileToken }) {
       const r = await api("POST", "/api/login", { studentId, password, turnstileToken });
@@ -477,6 +496,15 @@ function createFirebaseBackend() {
     if ((user.email || "").toLowerCase() === deviceEmail) return null; // device 계정은 앱 로그인으로 취급 안 함
     const snap = await getDoc(doc(db, "students", user.uid));
     const data = snap.exists() ? snap.data() : {};
+    if (snap.exists && walletKeepsSecret(data)) {
+      const clean = paymentWallet(data);
+      updateDoc(doc(db, "students", user.uid), {
+        paymentMethods: clean.paymentMethods,
+        defaultPaymentId: clean.defaultPaymentId,
+        paymentMethod: clean.paymentMethod,
+        updated_at: Date.now(),
+      }).catch(() => {});
+    }
     return {
       studentId: data.studentId || String(user.email || "").split("@")[0],
       name: data.name || user.displayName || "학생",
@@ -545,6 +573,22 @@ function createFirebaseBackend() {
       });
       await signOut(auth); // 가입 직후 자동 로그인 상태 해제 → 로그인 화면과 일치
       return { ok: true };
+    },
+
+    async resetPassword({ studentId, schoolPassword, password }) {
+      validatePassword(password);
+      const url = cfg.resetPasswordUrl
+        || (fb.projectId ? `https://asia-northeast3-${fb.projectId}.cloudfunctions.net/resetPassword` : "");
+      if (!url) throw new Error("비밀번호 재설정 주소를 찾지 못했어요.");
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ studentId, schoolPassword, password }),
+      });
+      let data = {};
+      try { data = await res.json(); } catch { data = {}; }
+      if (!res.ok) throw new Error(data.error || "비밀번호를 바꾸지 못했어요.");
+      return data;
     },
 
     async login({ studentId, password, turnstileToken }) {
@@ -1037,6 +1081,7 @@ function createFirebaseBackend() {
 export const backend = mode === "firebase" ? createFirebaseBackend() : createLocalBackend();
 
 export const signup = (p) => backend.signup(p);
+export const resetPassword = (p) => backend.resetPassword(p);
 export const login = (p) => backend.login(p);
 export const refreshLoginChallenge = (studentId) => (
   backend.refreshLoginChallenge
@@ -1104,7 +1149,7 @@ function normalizeReportPhotos(raw) {
 
 /** Firebase/서버 에러를 사용자용 문구로 변환 */
 export function friendlyError(e) {
-  const msg = String((e && e.message) || e || "");
+  const msg = `${(e && e.code) || ""} ${((e && e.message) || e || "")}`;
   if (/invalid-credential|user-not-found|wrong-password/i.test(msg)) return "학번 또는 비밀번호가 맞지 않아요.";
   if (/email-already-in-use/i.test(msg)) return "이미 가입된 학번이에요.";
   if (/weak-password/i.test(msg)) return "비밀번호는 6~16자리로 입력해 주세요.";

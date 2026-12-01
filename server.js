@@ -22,7 +22,7 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "0.0.0.0";
 const DEVICE_KEY = process.env.DEVICE_KEY || "umbrella-device";
 const MAX_HW_SLOT = 2;
-const RENT_LIMIT_MS = 24 * 1000;
+const RENT_LIMIT_MS = 48 * 1000;
 const STATIONS = [
   ["A1", "형남공학관 2층 입구"],
   ["B2", "중앙도서관 출입구"],
@@ -275,14 +275,10 @@ function normalizePayment(body) {
   const nickname = String((body && body.nickname) || "").trim() || issuer;
   const number = String((body && body.number) || "").replace(/\D/g, "");
   const expiry = String((body && body.expiry) || "").replace(/\D/g, "");
-  const cvc = String((body && body.cvc) || "").replace(/\D/g, "");
-  const pw2 = String((body && body.pw2) || "").replace(/\D/g, "");
   if (!CARD_ISSUERS.includes(issuer)) return { error: "카드사를 목록에서 선택해 주세요." };
   if (nickname.length > 20) return { error: "카드 별명은 20자 안으로 입력해 주세요." };
   if (!/^\d{16}$/.test(number)) return { error: "카드 번호 16자리를 입력해 주세요." };
   if (!/^(0[1-9]|1[0-2])\d{2}$/.test(expiry)) return { error: "유효기간을 MM/YY로 입력해 주세요." };
-  if (!/^\d{3,4}$/.test(cvc)) return { error: "CVC 3~4자리를 입력해 주세요." };
-  if (!/^\d{2}$/.test(pw2)) return { error: "비밀번호 끝 2자리를 입력해 주세요." };
   return {
     value: {
       issuer,
@@ -290,10 +286,8 @@ function normalizePayment(body) {
       brand: issuer,
       number,
       expiry,
-      cvc,
-      pw2,
       last4: number.slice(-4),
-      registeredAt: Date.now(),
+      registeredAt: Number(body && body.registeredAt) || Date.now(),
     },
   };
 }
@@ -327,8 +321,6 @@ const paymentView = (u) => (
       brand: u.payment_brand,
       number: u.payment_number,
       expiry: u.payment_expiry,
-      cvc: u.payment_cvc,
-      pw2: u.payment_pw2,
       last4: u.payment_last4 || u.payment_number.slice(-4),
       registeredAt: u.payment_registered_at || null,
     }
@@ -422,6 +414,45 @@ app.post("/api/signup", (req, res) => {
   if (q.studentExists.get(sid)) return bad(res, "이미 가입된 학번이에요.", 409);
   q.insertStudent.run(sid, String(name).trim(), hashPw(password), Date.now());
   res.status(201).json({ ok: true });
+});
+
+const resetHits = new Map();
+function tooManyResets(studentId) {
+  const now = Date.now();
+  const prev = (resetHits.get(studentId) || []).filter((t) => now - t < 15 * 60 * 1000);
+  if (prev.length >= 8) {
+    resetHits.set(studentId, prev);
+    return true;
+  }
+  prev.push(now);
+  resetHits.set(studentId, prev);
+  return false;
+}
+app.post("/api/password-reset", async (req, res) => {
+  const studentId = String((req.body && req.body.studentId) || "").trim();
+  const schoolPassword = String((req.body && req.body.schoolPassword) || "");
+  const password = String((req.body && req.body.password) || "");
+  res.setHeader("Cache-Control", "no-store");
+  if (!studentIdOk(studentId)) return bad(res, "학번은 숫자 6~10자리로 입력해 주세요.");
+  if (!schoolPassword.trim() || schoolPassword.length > 64) {
+    return bad(res, "유세인트 비밀번호를 입력해 주세요.");
+  }
+  if (password.length < 6 || password.length > 16) {
+    return bad(res, "비밀번호는 6~16자리로 입력해 주세요.");
+  }
+  if (tooManyResets(studentId)) return bad(res, "시도가 너무 많아요. 15분 뒤에 다시 해 주세요.", 429);
+  const row = q.getStudent.get(studentId);
+  if (!row) return bad(res, "가입된 학번이 아니에요.", 404);
+  try {
+    const result = await verifySsuStudent({ studentId, password: schoolPassword });
+    if (!result.ok) return bad(res, result.error || "학번 또는 유세인트 비밀번호가 맞지 않아요.", 401);
+  } catch (_) {
+    return bad(res, "재학생 인증 중 오류가 발생했어요.", 500);
+  }
+  q.setPwHash.run(hashPw(password), studentId);
+  q.markStudentVerified.run(Date.now(), studentId);
+  resetHits.delete(studentId);
+  res.json({ ok: true });
 });
 
 const verifyAttempts = new Map();
@@ -556,8 +587,8 @@ app.post("/api/payment-method", (req, res) => {
     selected ? selected.nickname : null,
     selected ? selected.number : null,
     selected ? selected.expiry : null,
-    selected ? selected.cvc : null,
-    selected ? selected.pw2 : null,
+    null,
+    null,
     selected ? selected.last4 : null,
     selected ? selected.registeredAt : null,
     s.id

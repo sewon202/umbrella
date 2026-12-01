@@ -163,36 +163,43 @@ body.auth-login main {
   height: calc(var(--app-h) - var(--safe-top));
   max-height: calc(var(--app-h) - var(--safe-top));
   min-height: calc(var(--app-h) - var(--safe-top));
-  overflow: hidden;
-  overscroll-behavior: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   /* 스케일 바뀌어도 하단 패딩이 안 흔들리게 고정 */
   padding-bottom: calc(24px + var(--safe-bot));
 }
-/* 로그인 뷰가 첫 페인트부터 main을 채워 margin-top:auto가 바로 하단 고정 */
+/* 여유가 있으면 버튼을 하단에 두고, 짧은 화면은 뷰가 늘어나 main이 스크롤된다 */
 body.auth-login #v-login.view.on {
-  flex: 1 1 auto;
-  min-height: 0;
-  height: 100%;
+  flex: 1 0 auto;
+  min-height: 100%;
+  height: auto;
 }
 
 /* 회원가입도 로그인과 같이 화면 높이를 고정해 버튼을 처음부터 하단에 둔다 */
-body.auth-signup {
+body.auth-signup,
+body.auth-reset {
   overflow: hidden;
   height: var(--app-h);
   max-height: var(--app-h);
 }
-body.auth-signup main {
+body.auth-signup main,
+body.auth-reset main {
   height: calc(var(--app-h) - var(--safe-top));
   max-height: calc(var(--app-h) - var(--safe-top));
   min-height: calc(var(--app-h) - var(--safe-top));
-  overflow: hidden;
-  overscroll-behavior: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   padding-bottom: calc(24px + var(--safe-bot));
 }
-body.auth-signup #v-signup.view.on {
-  flex: 1 1 auto;
-  min-height: 0;
-  height: 100%;
+body.auth-signup #v-signup.view.on,
+body.auth-reset #v-reset.view.on {
+  flex: 1 0 auto;
+  min-height: 100%;
+  height: auto;
 }
 
 main {
@@ -666,6 +673,44 @@ main.vt-busy > #v-history.vt-to[data-vt-run="1"] .tx-reveal-line > span {
   from { opacity: 0.2; clip-path: inset(0 100% 0 0); }
   to { opacity: 1; clip-path: inset(0 0 0 0); }
 }
+#v-reset .login-reveal { opacity: 1; }
+#v-reset.login-reveal-ready .login-reveal[data-reveal="0"],
+#v-reset.login-reveal-ready .login-reveal[data-reveal="2"],
+#v-reset.login-reveal-ready .login-reveal[data-reveal="3"],
+#v-reset.login-reveal-ready .login-reveal[data-reveal="4"],
+#v-reset.login-reveal-ready .login-reveal[data-reveal="5"],
+#v-reset.login-reveal-ready .login-reveal[data-reveal="6"],
+#v-reset.login-reveal-ready .login-reveal[data-reveal="7"] {
+  opacity: 0;
+  transform: translate3d(-18px, 0, 0);
+}
+#v-reset.login-reveal-ready .login-reveal-line > span {
+  opacity: 0;
+  transform: none;
+  clip-path: inset(0 100% 0 0);
+}
+#v-reset.login-reveal-run .login-reveal[data-reveal="0"],
+#v-reset.login-reveal-run .login-reveal[data-reveal="2"],
+#v-reset.login-reveal-run .login-reveal[data-reveal="3"],
+#v-reset.login-reveal-run .login-reveal[data-reveal="4"],
+#v-reset.login-reveal-run .login-reveal[data-reveal="5"],
+#v-reset.login-reveal-run .login-reveal[data-reveal="6"],
+#v-reset.login-reveal-run .login-reveal[data-reveal="7"] {
+  animation: loginRevealIn 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+#v-reset.login-reveal-run .login-reveal[data-reveal="0"] { animation-delay: 40ms; }
+#v-reset.login-reveal-run .login-reveal[data-reveal="2"] { animation-delay: 210ms; }
+#v-reset.login-reveal-run .login-reveal[data-reveal="3"] { animation-delay: 300ms; }
+#v-reset.login-reveal-run .login-reveal[data-reveal="4"] { animation-delay: 380ms; }
+#v-reset.login-reveal-run .login-reveal[data-reveal="5"] { animation-delay: 470ms; }
+#v-reset.login-reveal-run .login-reveal[data-reveal="6"] { animation-delay: 550ms; }
+#v-reset.login-reveal-run .login-reveal[data-reveal="7"] { animation-delay: 630ms; }
+#v-reset.login-reveal-run .login-reveal-line > span {
+  animation: loginTextWipe 780ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+#v-reset.login-reveal-run .login-reveal-line:nth-child(1) > span { animation-delay: 90ms; }
+#v-reset.login-reveal-run .login-reveal-line:nth-child(2) > span { animation-delay: 160ms; }
+
 @media (prefers-reduced-motion: reduce) {
   #v-login.login-reveal-ready .login-reveal,
   #v-login.login-reveal-ready .login-reveal-line > span,
@@ -674,7 +719,11 @@ main.vt-busy > #v-history.vt-to[data-vt-run="1"] .tx-reveal-line > span {
   #v-signup.login-reveal-ready .login-reveal,
   #v-signup.login-reveal-ready .login-reveal-line > span,
   #v-signup.login-reveal-run .login-reveal,
-  #v-signup.login-reveal-run .login-reveal-line > span {
+  #v-signup.login-reveal-run .login-reveal-line > span,
+  #v-reset.login-reveal-ready .login-reveal,
+  #v-reset.login-reveal-ready .login-reveal-line > span,
+  #v-reset.login-reveal-run .login-reveal,
+  #v-reset.login-reveal-run .login-reveal-line > span {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
@@ -793,6 +842,31 @@ main.vt-busy > .view.vt-to[data-vt-run="1"] .vt-stagger-text[data-stagger="1"] {
   box-shadow: 0 0 0 3px rgba(0, 155, 203, 0.28);
   background: #fff;
 }
+.pw-box { position: relative; }
+.pw-box input { padding-right: calc(46px * var(--ui-scale)); }
+.pw-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: calc(44px * var(--ui-scale));
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.pw-toggle svg {
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  display: block;
+}
+.pw-toggle .pw-eye-on { display: none; }
+.pw-toggle[aria-pressed="true"] .pw-eye-off { display: none; }
+.pw-toggle[aria-pressed="true"] .pw-eye-on { display: block; }
 .login-captcha { display: block; }
 #loginTurnstile { min-height: 65px; }
 
@@ -843,7 +917,8 @@ main.vt-busy > .view.vt-to[data-vt-run="1"] .vt-stagger-text[data-stagger="1"] {
 .stack-gap .btn + .btn { margin-top: calc(10px * var(--ui-scale)); }
 /* 로그인/가입: 하단 고정 (높이는 auth-* + 인라인 --app-h로 첫 페인트부터 맞춤) */
 #v-login .stack-gap,
-#v-signup .stack-gap {
+#v-signup .stack-gap,
+#v-reset .stack-gap {
   margin-top: auto;
   flex-shrink: 0;
 }
@@ -1276,6 +1351,7 @@ main.vt-busy > .view.vt-to[data-vt-run="1"] .vt-stagger-text[data-stagger="1"] {
   text-decoration: none;
   font-weight: 700;
 }
+.footer-link-next { margin-top: 8px; }
 
 .top-nav {
   display: flex;

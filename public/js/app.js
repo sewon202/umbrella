@@ -2,6 +2,7 @@ import {
   getMode,
   login as apiLogin,
   signup,
+  resetPassword,
   validatePassword,
   restoreSession,
   logoutUser,
@@ -24,11 +25,11 @@ import {
   savePaymentWallet,
   newPaymentId,
   paymentWallet,
-  paymentMethodIssue,
+  paymentEntryIssue,
   paymentMethodLabel,
   CARD_ISSUERS,
   STATIONS,
-} from "/js/backend.js?v=126";
+} from "/js/backend.js?v=128";
 import { startQrScan, stopQrScan, setTorch, getTorchOn, fitQrVideoCover } from "/js/qr-scan.js?v=59";
 import { createDoorSync } from "/js/door-sync.js?v=10";
 import {
@@ -123,7 +124,7 @@ let returnWaitResolve = null;
 
 function authHash() {
   const k = (location.hash || "").replace(/^#/, "").toLowerCase();
-  return k === "signup" || k === "login" ? k : null;
+  return k === "signup" || k === "login" || k === "reset" ? k : null;
 }
 
 function resolveStationKey(token) {
@@ -133,7 +134,7 @@ function resolveStationKey(token) {
 
 function readStationFromHash() {
   const k = (location.hash || "").replace(/^#/, "").toUpperCase();
-  if (k === "SIGNUP" || k === "LOGIN") return null;
+  if (k === "SIGNUP" || k === "LOGIN" || k === "RESET") return null;
   return resolveStationKey(k);
 }
 
@@ -352,6 +353,7 @@ function applyShowChrome(id, { tab, immersiveMode } = {}) {
   const shell = id === "v-home" || id === "v-settings";
   const authLogin = id === "v-login";
   const authSignup = id === "v-signup";
+  const authReset = id === "v-reset";
   // immersiveMode: "defer" = 전환 중 홈 레이아웃 유지 / "qr"|"map" = 닫힘 애니 동안 유지
   if (immersiveMode === "defer") {
     /* qr-open/map-open 아직 적용하지 않음 — main 폭·배경 흔들림 방지 */
@@ -371,6 +373,7 @@ function applyShowChrome(id, { tab, immersiveMode } = {}) {
   }
   document.body.classList.toggle("auth-login", authLogin);
   document.body.classList.toggle("auth-signup", authSignup);
+  document.body.classList.toggle("auth-reset", authReset);
   setTabbar(shell);
   // iOS Safari: 홈/설정은 보이는 뷰포트에 고정 (주소창 때문에 생기던 페이지 스크롤 차단)
   setShellScrollLock(shell);
@@ -1035,26 +1038,71 @@ function playAuthReveal(id) {
   });
 }
 
+function hidePasswordToggle(id) {
+  const input = $(id);
+  if (input) input.type = "password";
+  const btn = document.querySelector(`.pw-toggle[data-target="${id}"]`);
+  if (!btn) return;
+  btn.setAttribute("aria-label", "비밀번호 보기");
+  btn.setAttribute("aria-pressed", "false");
+}
+
 function enterAuth(which, { instant = false } = {}) {
-  const signup = which === "signup";
-  const id = signup ? "v-signup" : "v-login";
-  clearAuthReveal(signup ? "v-login" : "v-signup");
+  const id = which === "signup" ? "v-signup" : which === "reset" ? "v-reset" : "v-login";
+  ["v-login", "v-signup", "v-reset"].forEach((other) => {
+    if (other !== id) clearAuthReveal(other);
+  });
   const root = $(id);
   if (root) root.classList.remove("login-reveal-run");
   const shown = show(id, { instant });
   playAuthReveal(id);
-  if (!signup) mountTurnstile();
+  if (id === "v-login") mountTurnstile();
   return shown;
 }
 
 function showAuth(which) {
   if (state.user) return;
-  const next = which === "signup" ? "#signup" : "#login";
+  const name = which === "signup" || which === "reset" ? which : "login";
+  const next = `#${name}`;
   if ((location.hash || "").toLowerCase() !== next) {
-    location.hash = which === "signup" ? "signup" : "login";
+    location.hash = name;
     return;
   }
-  enterAuth(which);
+  enterAuth(name);
+}
+
+async function resetSubmit() {
+  const studentId = cleanStudentId($("resetSid").value);
+  const schoolPassword = $("resetLms").value;
+  const password = $("resetPw").value;
+  const out = $("resetErr");
+  out.className = "err";
+  out.textContent = "";
+  try {
+    if (!/^\d{6,10}$/.test(studentId)) throw new Error("학번은 숫자 6~10자리로 입력해 주세요.");
+    if (!String(schoolPassword || "").trim()) throw new Error("유세인트 비밀번호를 입력해 주세요.");
+    validatePassword(password);
+    if (password !== $("resetPw2").value) throw new Error("비밀번호가 서로 달라요.");
+    $("resetBtn").disabled = true;
+    out.textContent = "재학생 인증 중이에요…";
+    await resetPassword({ studentId, schoolPassword, password });
+    $("sid").value = studentId;
+    $("pw").value = password;
+    ["resetSid", "resetLms", "resetPw", "resetPw2"].forEach((id) => { $(id).value = ""; });
+    ["resetLms", "resetPw", "resetPw2"].forEach(hidePasswordToggle);
+    out.className = "ok";
+    out.textContent = "비밀번호를 바꿨어요. 로그인해 주세요.";
+    setTimeout(() => {
+      if ((location.hash || "").toLowerCase() !== "#login") location.hash = "login";
+      else enterAuth("login");
+      $("pw").focus();
+    }, 700);
+  } catch (e) {
+    out.className = "err";
+    out.textContent = friendlyError(e);
+  } finally {
+    $("resetBtn").disabled = false;
+  }
 }
 
 async function logout() {
@@ -1659,8 +1707,8 @@ function fillPayFields(prefix, pay) {
   $(`${prefix}Nickname`).value = nickname;
   $(`${prefix}Number`).value = pay ? formatCardNumber(pay.number) : "";
   $(`${prefix}Expiry`).value = pay ? formatExpiry(pay.expiry) : "";
-  $(`${prefix}Cvc`).value = pay ? pay.cvc : "";
-  $(`${prefix}Pw2`).value = pay ? pay.pw2 : "";
+  $(`${prefix}Cvc`).value = "";
+  $(`${prefix}Pw2`).value = "";
   selectIssuer(prefix, pay && (pay.issuer || pay.brand));
 }
 
@@ -1952,7 +2000,11 @@ function askOverduePayment(fee, { reason, onPaid } = {}) {
     paintPayCard("charge", fields);
     form.hidden = has;
     const fine = $("payOverlayFine");
-    if (fine) fine.textContent = has ? "기본 결제수단으로 결제해요." : "카드를 등록하면 이 금액이 결제돼요.";
+    if (fine) {
+      fine.textContent = has
+        ? "기본 결제수단으로 결제해요."
+        : "카드를 등록하면 이 금액이 결제돼요. CVC와 비밀번호는 저장하지 않아요.";
+    }
     btn.textContent = has ? `${amount} 결제하기` : "등록하고 결제하기";
   };
   paint();
@@ -1993,7 +2045,7 @@ function askOverduePayment(fee, { reason, onPaid } = {}) {
       err.textContent = "";
       const registering = !paymentMethodLabel(state.user && state.user.paymentMethod);
       const fields = registering ? readPayFields("payOverlay") : null;
-      const issue = fields ? paymentMethodIssue(fields) : "";
+      const issue = fields ? paymentEntryIssue(fields) : "";
       if (issue) {
         err.textContent = issue;
         return;
@@ -2478,6 +2530,22 @@ $("pw").onkeydown = $("sid").onkeydown = (e) => { if (e.key === "Enter") login()
 $("joinBtn").onclick = signupSubmit;
 $("goSignup").onclick = (e) => { e.preventDefault(); showAuth("signup"); };
 $("goLogin").onclick = (e) => { e.preventDefault(); showAuth("login"); };
+$("goReset").onclick = (e) => { e.preventDefault(); showAuth("reset"); };
+$("goLoginFromReset").onclick = (e) => { e.preventDefault(); showAuth("login"); };
+$("resetBtn").onclick = resetSubmit;
+["resetSid", "resetLms", "resetPw", "resetPw2"].forEach((id) => {
+  $(id).onkeydown = (e) => { if (e.key === "Enter") resetSubmit(); };
+});
+document.addEventListener("click", (event) => {
+  const btn = event.target.closest(".pw-toggle");
+  if (!btn) return;
+  const input = $(btn.dataset.target);
+  if (!input) return;
+  const show = input.type === "password";
+  input.type = show ? "text" : "password";
+  btn.setAttribute("aria-label", show ? "비밀번호 숨기기" : "비밀번호 보기");
+  btn.setAttribute("aria-pressed", show ? "true" : "false");
+});
 $("settingsPayment").onclick = () => openPayments();
 $("payBack").onclick = () => {
   if ((state.user && state.user.paymentMethods || []).length) openPayList();
@@ -2504,7 +2572,7 @@ $("payForm").onsubmit = async (e) => {
     return;
   }
   const fields = readPayFields("pay");
-  const issue = paymentMethodIssue(fields);
+  const issue = paymentEntryIssue(fields);
   if (issue) {
     err.textContent = issue;
     return;
@@ -2711,7 +2779,7 @@ $("tagBtn").onclick = () => {
 window.addEventListener("hashchange", async () => {
   const auth = authHash();
   if (!state.user && auth) {
-    enterAuth(auth === "signup" ? "signup" : "login");
+    enterAuth(auth);
     return;
   }
   const code = readStationFromHash();
@@ -2725,14 +2793,13 @@ setInterval(tick, 1000);
 
 // 첫 페인트와 맞춰 로그인/가입 셸을 바로 고정 (세션 복구 전에 버튼이 튀지 않게)
 {
-  const bootAuth = authHash() === "signup" ? "v-signup" : "v-login";
-  if (bootAuth === "v-signup") {
-    $("v-login").classList.remove("on");
-    $("v-signup").classList.add("on");
-    if (!prefersReducedMotion()) $("v-signup").classList.add("login-reveal-ready");
-  } else if (!prefersReducedMotion()) {
-    $("v-login").classList.add("login-reveal-ready");
-  }
+  const bootName = authHash();
+  const bootAuth = bootName === "signup" ? "v-signup" : bootName === "reset" ? "v-reset" : "v-login";
+  ["v-login", "v-signup", "v-reset"].forEach((id) => {
+    $(id).classList.toggle("on", id === bootAuth);
+    $(id).classList.remove("login-reveal-ready", "login-reveal-run");
+  });
+  if (!prefersReducedMotion()) $(bootAuth).classList.add("login-reveal-ready");
   applyShowChrome(bootAuth);
 }
 
@@ -2744,14 +2811,15 @@ setInterval(tick, 1000);
       applyUser(u);
       syncUserChrome();
       tick();
-      $("v-login").classList.remove("login-reveal-ready", "login-reveal-run");
-      $("v-signup").classList.remove("login-reveal-ready", "login-reveal-run");
+      ["v-login", "v-signup", "v-reset"].forEach((id) => {
+        $(id).classList.remove("login-reveal-ready", "login-reveal-run");
+      });
       show("v-home", { tab: "home", instant: true });
       return;
     }
   } catch (e) {
     console.warn("[umbrella] session restore failed", e);
   }
-  if (authHash() === "signup") enterAuth("signup", { instant: true });
-  else enterAuth("login", { instant: true });
+  const boot = authHash();
+  enterAuth(boot === "signup" || boot === "reset" ? boot : "login", { instant: true });
 })();

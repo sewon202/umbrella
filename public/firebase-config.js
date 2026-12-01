@@ -28,5 +28,6 @@ window.UMBRELLA = {
   verifyStudentUrl: "https://asia-northeast3-umbrella-c8cf0.cloudfunctions.net/verifyStudent",
   deleteStudentUrl: "https://asia-northeast3-umbrella-c8cf0.cloudfunctions.net/deleteStudent",
   loginGuardUrl: "https://asia-northeast3-umbrella-c8cf0.cloudfunctions.net/loginGuard",
+  resetPasswordUrl: "https://asia-northeast3-umbrella-c8cf0.cloudfunctions.net/resetPassword",
   turnstileSiteKey: "0x4AAAAAAGamcsabIyWDSA9D",
 };
