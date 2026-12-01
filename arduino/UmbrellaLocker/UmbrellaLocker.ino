@@ -28,6 +28,7 @@
 */
 
 #include <SPI.h>
+#define MFRC522_SPICLOCK (1000000u) // UNO R4는 4MHz에서 RC522 응답이 깨진다.
 #include <MFRC522.h>
 #include <WiFiS3.h>
 #include <WiFiSSLClient.h>
@@ -57,8 +58,8 @@ unsigned long rgbBootStart = 0;
 const bool IR_ACTIVE_LOW = true;
 
 // 180 끝단은 되돌아올 때 모터가 멈추는 경우가 있다.
-// 각도가 커지면 반시계라서, 열림 140→0(시계) / 닫힘 0→140.
-const int DOOR_CLOSED_DEG = 140;
+// 각도가 커지면 반시계라서, 열림 120→0(시계) / 닫힘 0→120.
+const int DOOR_CLOSED_DEG = 120;
 const int DOOR_OPEN_DEG   = 0;
 const unsigned long RFID_COOLDOWN_MS     = 400;
 const unsigned long IR_HOLD_MS           = 350;    // 반납: 태그 후 IR 연속 감지
@@ -68,8 +69,8 @@ const unsigned long RETURN_IR_ONLY_MS    = 1800;   // 반납: 태그 없이 IR�
 const unsigned long AUTO_CLOSE_DELAY_MS  = 300;    // 감지 후 닫기까지 대기
 const unsigned long OPEN_MAX_MS          = 25000;  // 안전: 강제 닫힘
 const unsigned long POLL_MS              = 80;     // 문 명령은 쉬는 틈마다 바로 확인
-const int DOOR_STEP_DEG                   = 2;
-const unsigned long DOOR_STEP_MS          = 24;    // 140도 ≈ 1.68초
+const int DOOR_STEP_DEG                   = 1;
+const unsigned long DOOR_STEP_MS          = 12;    // 120도 ≈ 1.44초. 프레임마다 1도만 움직인다.
 const int DOOR_TRAVEL_DEG                 = DOOR_CLOSED_DEG > DOOR_OPEN_DEG
                                               ? DOOR_CLOSED_DEG - DOOR_OPEN_DEG
                                               : DOOR_OPEN_DEG - DOOR_CLOSED_DEG;
@@ -78,7 +79,7 @@ const unsigned long SERVO_TAIL_MS         = 6 * 20;
 const unsigned long PRESENCE_MS          = 12000;  // 평소 하트비트. IR 변화는 따로
 const unsigned long PRESENCE_BUSY_MS     = 8000;   // 문 감시 중 하트비트
 const unsigned long IR_REPORT_MIN_MS     = 15;     // IR 엣지 디바운스
-const unsigned long RFID_MISS_MS         = 200;    // 카드가 떨어진 뒤 미인식으로 바꾸는 시간
+const unsigned long RFID_MISS_MS         = 600;    // 카드가 떨어진 뒤 미인식으로 바꾸는 시간
 const unsigned long WIFI_RETRY_MS        = 10000;
 const unsigned long WIRED_TIMEOUT_MS     = 5000;
 const unsigned long TOKEN_REFRESH_MS     = 50UL * 60UL * 1000UL;
@@ -143,6 +144,7 @@ bool irEdgeInit = false;
 bool presenceDirty = false;  // IR·RFID 변화 → 다음 여유 때 presence PATCH
 String rfidSeen[2];
 unsigned long rfidMissSince[2] = { 0, 0 };
+uint8_t rfidActive = 0xFF;
 
 // HTTP Date / NTP 로 맞춘 UTC 시계 (이벤트 created_at)
 unsigned long clockEpochSec = 0;
@@ -206,7 +208,14 @@ Slot* slotByNo(int n) {
 }
 
 void recoverRfid() {
-  for (Slot& s : slots) s.rfid.PCD_Init();
+  rfidActive = 0xFF;
+  for (Slot& s : slots) {
+    s.rfid.PCD_Init();
+    pinMode(RST_PINS[s.id - 1], OUTPUT);
+    digitalWrite(RST_PINS[s.id - 1], HIGH);
+    s.rfid.PCD_SetAntennaGain(s.rfid.RxGain_max);
+    s.rfid.PCD_AntennaOff();
+  }
 }
 
 String uidToString(const MFRC522::Uid& uid) {
@@ -231,16 +240,24 @@ int angleToUs(int angle) {
   return SERVO_MIN_US + (long)(SERVO_MAX_US - SERVO_MIN_US) * angle / 180;
 }
 
-/** 두 슬롯 모두 마지막 각도로 20ms마다 펄스. 신호를 끄면 힘이 빠져 문이 밀린다. */
+/** 두 슬롯 모두 마지막 각도로 펄스. 펄스 폭이 흔들리면 문이 튀므로 그 구간만 인터럽트를 막는다. */
 void pulseServos() {
   if (!ENABLE_SERVO) return;
   for (uint8_t i = 0; i < 2; i++) {
+    const int us = angleToUs(slots[i].angle);
+    noInterrupts();
     digitalWrite(SERVO_PINS[i], HIGH);
-    delayMicroseconds(angleToUs(slots[i].angle));
+    delayMicroseconds(us);
     digitalWrite(SERVO_PINS[i], LOW);
+    interrupts();
     delayMicroseconds(150);
   }
   lastServoFrameMs = millis();
+}
+
+void waitBusyUs(unsigned long us) {
+  const unsigned long start = micros();
+  while ((unsigned long)(micros() - start) < us) { }
 }
 
 void serviceServos() {
@@ -251,10 +268,10 @@ void serviceServos() {
 
 // 0 자동, 1 열림(빨강), 2 닫힘(빨강 깜빡). 공통 애노드라 켤 때 LOW.
 uint8_t ledForce = 0;
+uint8_t ledDrawn = 0xFF;
 
 void showLed() {
   if (rgbBootActive) return;
-  rgbPins();
   uint8_t mode = ledForce;
   if (!mode) {
     bool ready = false;
@@ -266,6 +283,10 @@ void showLed() {
   const bool blinkOn = ((millis() / 180) % 2) == 0;
   const bool red = mode == 1 || (mode == 2 && blinkOn);
   const bool green = mode == 3;
+  const uint8_t next = (red ? 1 : 0) | (green ? 2 : 0);
+  if (next == ledDrawn) return;
+  ledDrawn = next;
+  rgbPins();
   digitalWrite(RGB_R, red ? LOW : HIGH);
   digitalWrite(RGB_G, green ? LOW : HIGH);
   digitalWrite(RGB_B, HIGH);
@@ -274,6 +295,10 @@ void showLed() {
 bool armStartPost = false;
 Slot* armStartSlot = nullptr;
 const char* armStartAction = "";
+
+void postServoStartAsync(Slot& s, const char* action);
+void sipDetachedHttp();
+void dropDetachedHttp();
 
 void armMotorStart(Slot& s, const char* action) {
   armStartSlot = &s;
@@ -287,16 +312,6 @@ void flushMotorStart() {
   postServoStartAsync(*armStartSlot, armStartAction);
 }
 
-void waitStep(unsigned long ms) {
-  flushMotorStart();
-  const unsigned long until = millis() + ms;
-  while ((long)(until - millis()) > 0) {
-    showLed();
-    sipDetachedHttp();
-    delay(5);
-  }
-}
-
 void moveDoor(Slot& s, int target) {
   if (s.angle == target) {
     flushMotorStart();
@@ -307,18 +322,31 @@ void moveDoor(Slot& s, int target) {
   Serial.print(" "); Serial.print(s.angle); Serial.print(" -> "); Serial.print(target);
   Serial.print(" | other stays "); Serial.println(other);
   if (!ENABLE_SERVO) { s.angle = target; return; }
-  const int step = target > s.angle ? DOOR_STEP_DEG : -DOOR_STEP_DEG;
+  const int dir = target > s.angle ? 1 : -1;
+  bool armed = false;
   while (s.angle != target) {
-    int next = s.angle + step;
-    if ((step > 0 && next > target) || (step < 0 && next < target)) next = target;
+    int next = s.angle + dir;
+    if ((dir > 0 && next > target) || (dir < 0 && next < target)) next = target;
     s.angle = next;
+    const unsigned long frameStart = micros();
     pulseServos();
-    waitStep(DOOR_STEP_MS);
+    if (!armed) {
+      armed = true;
+      flushMotorStart();
+    }
+    showLed();
+    const unsigned long frameUs = (unsigned long)DOOR_STEP_MS * 1000UL;
+    const unsigned long used = micros() - frameStart;
+    if (used < frameUs) waitBusyUs(frameUs - used);
   }
   for (uint8_t n = 0; n < 6; n++) {
+    const unsigned long frameStart = micros();
     pulseServos();
-    waitStep(20);
+    showLed();
+    const unsigned long used = micros() - frameStart;
+    if (used < 20000UL) waitBusyUs(20000UL - used);
   }
+  sipDetachedHttp();
 }
 
 void openDoor(Slot& s) {
@@ -465,11 +493,35 @@ void updateWatch(Slot& s) {
   }
 }
 
-/** 다른 리더의 SS를 올려 한 칩만 응답하게 한다. */
+/** 읽는 리더만 전파를 켠다. 켠 직후 바로 읽으면 카드가 깨어나기 전에 요청이 나가 둘 다 실패한다. */
 void selectReader(uint8_t index) {
+  if (rfidActive == index) return;
   digitalWrite(SS_PINS[0], HIGH);
   digitalWrite(SS_PINS[1], HIGH);
-  digitalWrite(SS_PINS[index], LOW);
+  for (uint8_t i = 0; i < 2; i++) {
+    MFRC522& reader = slots[i].rfid;
+    if (i == index) {
+      byte value = reader.PCD_ReadRegister(MFRC522::TxControlReg);
+      if (value == 0xFF) value = 0x00;
+      reader.PCD_WriteRegister(MFRC522::TxControlReg, value | 0x03);
+    } else {
+      reader.PCD_AntennaOff();
+    }
+  }
+  rfidActive = index;
+  waitBusyUs(8000);
+}
+
+/** 슬롯에 그대로 있는 카드도 읽는다. REQA는 Halt 된 카드를 무시한다. */
+bool readPresentCard(MFRC522& reader) {
+  reader.PCD_WriteRegister(MFRC522::TxModeReg, 0x00);
+  reader.PCD_WriteRegister(MFRC522::RxModeReg, 0x00);
+  reader.PCD_WriteRegister(MFRC522::ModWidthReg, 0x26);
+  byte atqa[2];
+  byte sz = sizeof(atqa);
+  const MFRC522::StatusCode st = reader.PICC_WakeupA(atqa, &sz);
+  if (st != MFRC522::STATUS_OK && st != MFRC522::STATUS_COLLISION) return false;
+  return reader.PICC_ReadCardSerial();
 }
 
 /** RFID: 항상 읽고, 슬롯별 UID는 presence로 올린다. 반납·테스트 중에는 이벤트도 보낸다. */
@@ -480,7 +532,7 @@ void handleReader(Slot& s) {
     s.senseRfidUntil = 0;
   }
   selectReader(idx);
-  if (!s.rfid.PICC_IsNewCardPresent() || !s.rfid.PICC_ReadCardSerial()) {
+  if (!readPresentCard(s.rfid)) {
     if (rfidSeen[idx].length()) {
       if (!rfidMissSince[idx]) rfidMissSince[idx] = millis();
       if (millis() - rfidMissSince[idx] > RFID_MISS_MS) {
@@ -866,9 +918,6 @@ bool sslEnsure(const char* host) {
 void pollSerial();
 void pollIrEdges();
 void handleReader(Slot& s);
-void postServoStartAsync(Slot& s, const char* action);
-void dropDetachedHttp();
-void sipDetachedHttp();
 
 static uint8_t httpsDepth = 0;
 bool httpDetach = false;
@@ -891,7 +940,7 @@ void serviceSensorsIfIdle() {
   pollIrEdges();
   if (ssl.available()) return;
   static unsigned long lastRfid = 0;
-  if (millis() - lastRfid < 40) return;
+  if (millis() - lastRfid < 20) return;
   lastRfid = millis();
   static uint8_t which = 0;
   handleReader(slots[which]);
@@ -1477,20 +1526,34 @@ void setup() {
   Serial.begin(9600);
   while (!Serial && (unsigned long)(millis() - rgbBootStart) < 3000) rgbService(20);
   rgbService(200);
-  Serial.println("[BOOT] UmbrellaLocker v20 — led and fast open");
+  Serial.println("[BOOT] UmbrellaLocker v27 — rfid field");
 
   for (int i = 0; i < 2; i++) {
     pinMode(SS_PINS[i], OUTPUT);
     digitalWrite(SS_PINS[i], HIGH);
+    pinMode(RST_PINS[i], OUTPUT);
+    digitalWrite(RST_PINS[i], LOW);
     pinMode(IR_PINS[i], INPUT);
   }
+  delay(2);
+  for (int i = 0; i < 2; i++) digitalWrite(RST_PINS[i], HIGH);
+  delay(50);
   SPI.begin();
+  digitalWrite(SS_PINS[0], HIGH);
+  digitalWrite(SS_PINS[1], HIGH);
   for (int i = 0; i < 2; i++) {
     Slot& s = slots[i];
     s.id = i + 1;
     s.rfid.PCD_Init(SS_PINS[i], RST_PINS[i]);
+    pinMode(RST_PINS[i], OUTPUT);
+    digitalWrite(RST_PINS[i], HIGH);
+    s.rfid.PCD_SetAntennaGain(s.rfid.RxGain_max);
+    s.rfid.PCD_AntennaOff();
+    const byte ver = s.rfid.PCD_ReadRegister(MFRC522::VersionReg);
     Serial.print("[BOOT] RFID"); Serial.print(s.id); Serial.print(" ver=0x");
-    Serial.println(s.rfid.PCD_ReadRegister(MFRC522::VersionReg), HEX);
+    Serial.print(ver, HEX);
+    if (ver == 0x00 || ver == 0xFF) Serial.print(" — 칩 응답 없음 (SCK/MOSI/MISO/SS/RST)");
+    Serial.println();
     if (ENABLE_SERVO) {
       pinMode(SERVO_PINS[i], OUTPUT);
       digitalWrite(SERVO_PINS[i], LOW);
@@ -1521,16 +1584,16 @@ void loop() {
   showLed();
   pollSerial();
   updateLinkMode();
-  // 센서보다 문 명령을 먼저 본다. 열린 뒤에는 바로 다음 조회가 이어진다.
-  if (!isWired() && millis() - lastPollMs >= 20) {
-    pollCommands();
-    lastPollMs = millis();
-  }
+  // HTTPS 폴링에 들어가기 전에 두 리더를 읽는다. 폴링 중에는 안테나가 멈춘다.
   for (Slot& s : slots) {
     updateWatch(s);
     handleReader(s);
   }
   pollIrEdges();
+  if (!isWired() && millis() - lastPollMs >= 20) {
+    pollCommands();
+    lastPollMs = millis();
+  }
   if (isWired()) return;
 
   const bool heartbeatLate = millis() - lastPresenceMs >= 6000;

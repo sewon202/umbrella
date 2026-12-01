@@ -1,8 +1,16 @@
 const { onRequest } = require("firebase-functions/v2/https");
+const { defineSecret } = require("firebase-functions/params");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
 const { verifySsuStudent } = require("./ssu-verify.cjs");
+const {
+  normalizeBucket,
+  bucketStatus,
+  noteFailure,
+  noteCaptchaFailure,
+  verifyTurnstile,
+} = require("./security.cjs");
 
 initializeApp();
 
@@ -170,5 +178,136 @@ exports.deleteStudent = onRequest(
       console.error("deleteStudent", err && err.code ? err.code : "error");
       res.status(500).json({ error: "사용자를 삭제하지 못했어요." });
     }
+  }
+);
+
+const WEB_API_KEY = process.env.WEB_API_KEY || "AIzaSyDoS0nXsS8lGBULN-U-WcLs51aqWC4lZfk";
+const TURNSTILE_SECRET = defineSecret("TURNSTILE_SECRET");
+
+function clientIp(req) {
+  const forwarded = String(req.get("x-forwarded-for") || "").split(",")[0].trim();
+  return forwarded || req.ip || "";
+}
+
+exports.loginGuard = onRequest(
+  {
+    region: "asia-northeast3",
+    cors: true,
+    invoker: "public",
+    timeoutSeconds: 20,
+    memory: "256MiB",
+    secrets: [TURNSTILE_SECRET],
+  },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "POST만 가능해요." });
+      return;
+    }
+    res.set("Cache-Control", "no-store");
+    const studentId = String((req.body && req.body.studentId) || "").trim();
+    if (!/^\d{6,10}$/.test(studentId)) {
+      res.status(400).json({ error: "학번은 숫자 6~10자리로 입력해 주세요." });
+      return;
+    }
+    const db = getFirestore();
+    const ref = db.doc(`auth_guards/${studentId}`);
+    const snap = await ref.get();
+    const now = Date.now();
+    let data = normalizeBucket(snap.exists ? snap.data() : null, now);
+    let state = bucketStatus(data, now);
+    if (state.locked) {
+      res.status(429).json({ error: "시도가 너무 많아요. 15분 뒤에 다시 해 주세요.", locked: true });
+      return;
+    }
+    if (req.body && req.body.refresh === true) {
+      res.json({ challengeRequired: !!state.challengeRequired, turnstile: !!state.challengeRequired });
+      return;
+    }
+    if (state.challengeRequired) {
+      const token = String((req.body && req.body.turnstileToken) || "");
+      if (!token) {
+        res.status(401).json({
+          error: "보안 확인을 완료해 주세요.",
+          challengeRequired: true,
+          turnstile: true,
+        });
+        return;
+      }
+      const passed = await verifyTurnstile(token, clientIp(req));
+      if (!passed) {
+        data = noteCaptchaFailure(data, Date.now());
+        await ref.set(data);
+        state = bucketStatus(data, Date.now());
+        if (state.locked) {
+          res.status(429).json({ error: "시도가 너무 많아요. 15분 뒤에 다시 해 주세요.", locked: true });
+          return;
+        }
+        res.status(401).json({
+          error: "보안 확인에 실패했어요. 다시 체크해 주세요.",
+          challengeRequired: true,
+          turnstile: true,
+        });
+        return;
+      }
+    }
+    const password = String((req.body && req.body.password) || "");
+    const passwordOkLength = password.length >= 6 && password.length <= 16;
+    let uid = "";
+    if (passwordOkLength) {
+      try {
+        const resp = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${WEB_API_KEY}`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              // 웹 API 키는 사이트 제한이 있어서, 함수 요청에도 허용된 주소를 붙인다.
+              Referer: "https://umbrella-c8cf0.web.app/",
+            },
+            body: JSON.stringify({
+              email: `${studentId}@students.umbrella.app`,
+              password,
+              returnSecureToken: true,
+            }),
+          }
+        );
+        const payload = await resp.json().catch(() => ({}));
+        const authError = payload.error && payload.error.message ? String(payload.error.message) : "";
+        if (resp.ok && payload.localId) uid = String(payload.localId);
+        else if (authError && !/INVALID_LOGIN_CREDENTIALS|EMAIL_NOT_FOUND|INVALID_PASSWORD|INVALID_EMAIL|USER_DISABLED/.test(authError)) {
+          console.error("loginGuard auth", authError);
+          res.status(503).json({ error: "로그인 확인 중 오류가 발생했어요." });
+          return;
+        }
+      } catch (err) {
+        console.error("loginGuard", err && err.code ? err.code : "error");
+        res.status(500).json({ error: "로그인 중 오류가 발생했어요." });
+        return;
+      }
+    }
+    if (!uid) {
+      data = noteFailure(data, Date.now());
+      await ref.set(data);
+      state = bucketStatus(data, Date.now());
+      if (state.locked) {
+        res.status(429).json({ error: "시도가 너무 많아요. 15분 뒤에 다시 해 주세요.", locked: true });
+        return;
+      }
+      const body = { error: "학번 또는 비밀번호가 맞지 않아요." };
+      if (state.challengeRequired) {
+        body.challengeRequired = true;
+        body.turnstile = true;
+      }
+      res.status(401).json(body);
+      return;
+    }
+    await ref.delete().catch(() => {});
+    let customToken = "";
+    try {
+      customToken = await getAuth().createCustomToken(uid);
+    } catch (err) {
+      console.error("loginGuard token", err && err.code ? err.code : "error");
+    }
+    res.json({ ok: true, customToken });
   }
 );

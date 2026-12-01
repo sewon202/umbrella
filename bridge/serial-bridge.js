@@ -276,7 +276,7 @@ async function main() {
     [/^EVENT\s+RETURN_OK\s+(\d+)(?:\s+(\S+))?/i, (m) => sendEvent(Number(m[1]), "return_ok", { via: "rfid_ir", ...(m[2] ? { cmd: m[2] } : {}) })],
     [/^EVENT\s+SERVO\s+(\d+)\s+(\S+)(?:\s+(start|done)\s+(\d+)\s+(\d+))?(?:\s+(\S+))?/i, (m) => sendEvent(Number(m[1]), "servo", {
       action: m[2],
-      deg: 140,
+      deg: 120,
       ...(m[3] ? { phase: String(m[3]).toLowerCase(), move_ms: Number(m[4]), since_start_ms: Number(m[5]) } : {}),
       ...(m[6] ? { cmd: m[6] } : {}),
     })],
@@ -322,9 +322,9 @@ async function main() {
           sendEvent(body.slot, "servo", {
             action: name === "OPEN_RETURN" ? "open_return" : name === "TEST_OPEN" ? "test_open" : "open",
             phase: "start",
-            move_ms: 1680,
+            move_ms: 1440,
             since_start_ms: 0,
-            deg: 140,
+            deg: 120,
             align: "motor",
             cmd: String(body.id),
           });

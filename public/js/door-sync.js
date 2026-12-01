@@ -1,7 +1,7 @@
 /**
  * 화면 문과 서보를 같은 시각에 두는 보정.
  *
- * 서보는 2도마다 24ms, 0→140도를 약 1680ms 동안 일정하게 움직인다.
+ * 서보는 1도마다 12ms, 0→120도를 약 1440ms 동안 일정하게 움직인다.
  * 화면 문은 같은 시간에 90도만 연다.
  * 화면 진행률도 그 직선이다. CSS ease 로 앞서가지 않는다.
  *
@@ -27,9 +27,9 @@
  *   샘플이 쌓일수록 반영 비율을 낮춰 흔들림을 줄인다.
  */
 
-export const SERVO_STEP_DEG = 2;
-export const SERVO_STEP_MS = 24;
-export const SERVO_TRAVEL_DEG = 140;
+export const SERVO_STEP_DEG = 1;
+export const SERVO_STEP_MS = 12;
+export const SERVO_TRAVEL_DEG = 120;
 export const SERVO_POLL_MS = 200;
 export const SERVO_SWEEP_MS = (SERVO_TRAVEL_DEG / SERVO_STEP_DEG) * SERVO_STEP_MS;
 

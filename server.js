@@ -3,6 +3,14 @@
  * - 프론트/브리지가 쓰는 /api 와 동일 인터페이스를 Firebase 어댑터와 맞춘다.
  */
 const { verifySsuStudent } = require("./lib/ssu-verify.cjs");
+const {
+  createMemoryGuard,
+  hashPassword,
+  verifyPassword,
+  DUMMY_PASSWORD_HASH,
+  jpegDataUrlOk,
+  verifyTurnstile,
+} = require("./functions/security.cjs");
 const express = require("express");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -142,6 +150,7 @@ const q = {
   ),
   setUnpaid: db.prepare("UPDATE students SET unpaid_fee = ? WHERE student_id = ?"),
   setFaultReports: db.prepare("UPDATE students SET fault_reports = ? WHERE student_id = ?"),
+  setPwHash: db.prepare("UPDATE students SET pw_hash = ? WHERE student_id = ?"),
   deleteStudentById: db.prepare("DELETE FROM students WHERE student_id = ?"),
   deleteRentalsByStudent: db.prepare("DELETE FROM rentals WHERE student_id = ?"),
   freeUmbrellasByStudent: db.prepare(
@@ -195,17 +204,9 @@ for (const [code, name] of STATIONS) {
 }
 
 // ---------- 헬퍼 ----------
-const hashPw = (pw) => {
-  const salt = crypto.randomBytes(16);
-  return `${salt.toString("hex")}:${crypto.scryptSync(pw, salt, 64).toString("hex")}`;
-};
-const checkPw = (pw, stored) => {
-  const [s, h] = String(stored || "").split(":");
-  if (!s || !h) return false;
-  const t = crypto.scryptSync(pw, Buffer.from(s, "hex"), 64);
-  const hb = Buffer.from(h, "hex");
-  return t.length === hb.length && crypto.timingSafeEqual(t, hb);
-};
+// 비밀번호는 scrypt 해시만 저장한다. 예전 salt:hash 도 로그인 때 새 형식으로 바꾼다.
+const hashPw = hashPassword;
+const checkPw = verifyPassword;
 const getLanIPs = () => {
   try {
     return Object.values(os.networkInterfaces() || {})
@@ -217,7 +218,11 @@ const getLanIPs = () => {
   }
 };
 
-const toStation = (v) => String(v || "").toUpperCase();
+const allowedStations = new Set(STATIONS.map(([code]) => code));
+const toStation = (v) => {
+  const code = String(v || "").trim().toUpperCase();
+  return allowedStations.has(code) ? code : "";
+};
 const toSlot = (v) => Number(v);
 const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
 const assertSlot = (res, slot) => {
@@ -332,8 +337,15 @@ const paymentView = (u) => (
 
 function requireDeviceKey(req, res, next) {
   const key = req.headers["x-device-key"] || req.query.key;
-  if (key !== DEVICE_KEY) return bad(res, "device key가 올바르지 않아요.", 401);
+  if (!sameSecret(key, DEVICE_KEY)) return bad(res, "device key가 올바르지 않아요.", 401);
   next();
+}
+
+function sameSecret(got, expected) {
+  const a = Buffer.from(String(got || ""));
+  const b = Buffer.from(String(expected || ""));
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 function studentFromReq(req, res) {
@@ -353,19 +365,62 @@ function studentFromReq(req, res) {
 
 // ---------- 앱 ----------
 const sessions = new Map();
+const loginGuard = createMemoryGuard();
+const signupHits = new Map();
 const app = express();
+app.disable("x-powered-by");
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  next();
+});
 app.use(express.json({ limit: "2mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
+function studentIdOk(value) {
+  return /^\d{6,10}$/.test(String(value || "").trim());
+}
+
+function loginPassword(value) {
+  const password = String(value || "");
+  if (password.length < 6 || password.length > 16) return "";
+  return password;
+}
+
+function tooManySignups(ip) {
+  const now = Date.now();
+  const prev = (signupHits.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
+  if (prev.length >= 8) {
+    signupHits.set(ip, prev);
+    return true;
+  }
+  prev.push(now);
+  signupHits.set(ip, prev);
+  return false;
+}
+
+app.post("/api/auth/challenge", (req, res) => {
+  const studentId = String((req.body && req.body.studentId) || "").trim();
+  if (!studentIdOk(studentId)) return bad(res, "학번은 숫자 6~10자리로 입력해 주세요.");
+  const state = loginGuard.status(studentId);
+  res.setHeader("Cache-Control", "no-store");
+  if (state.locked) return bad(res, "시도가 너무 많아요. 15분 뒤에 다시 해 주세요.", 429);
+  if (!state.challengeRequired) return res.json({ challengeRequired: false });
+  res.json({ challengeRequired: true, turnstile: true });
+});
+
 app.post("/api/signup", (req, res) => {
   const { studentId, name, password } = req.body || {};
-  if (!/^\d{6,10}$/.test(studentId || "")) return bad(res, "학번은 숫자 6~10자리로 입력해 주세요.");
-  if (!name || !name.trim() || name.length > 20) return bad(res, "이름을 입력해 주세요.");
-  if (!password || password.length < 6 || password.length > 16) {
+  const sid = String(studentId || "").trim();
+  if (tooManySignups(req.ip || "local")) return bad(res, "가입 시도가 너무 많아요. 잠시 뒤에 다시 해 주세요.", 429);
+  if (!studentIdOk(sid)) return bad(res, "학번은 숫자 6~10자리로 입력해 주세요.");
+  if (!name || !String(name).trim() || String(name).trim().length > 20) return bad(res, "이름을 입력해 주세요.");
+  if (!password || String(password).length < 6 || String(password).length > 16) {
     return bad(res, "비밀번호는 6~16자리로 입력해 주세요.");
   }
-  if (q.studentExists.get(studentId)) return bad(res, "이미 가입된 학번이에요.", 409);
-  q.insertStudent.run(studentId, name.trim(), hashPw(password), Date.now());
+  if (q.studentExists.get(sid)) return bad(res, "이미 가입된 학번이에요.", 409);
+  q.insertStudent.run(sid, String(name).trim(), hashPw(password), Date.now());
   res.status(201).json({ ok: true });
 });
 
@@ -401,10 +456,49 @@ app.post("/api/verify-student", async (req, res) => {
   }
 });
 
-app.post("/api/login", (req, res) => {
-  const { studentId, password } = req.body || {};
-  const u = q.getStudent.get(studentId || "");
-  if (!u || !checkPw(password || "", u.pw_hash)) return bad(res, "학번 또는 비밀번호가 맞지 않아요.", 401);
+app.post("/api/login", async (req, res) => {
+  const studentId = String((req.body && req.body.studentId) || "").trim();
+  const password = loginPassword(req.body && req.body.password);
+  const turnstileToken = String((req.body && req.body.turnstileToken) || "");
+  res.setHeader("Cache-Control", "no-store");
+  if (!studentIdOk(studentId)) return bad(res, "학번은 숫자 6~10자리로 입력해 주세요.");
+  const state = loginGuard.status(studentId);
+  if (state.locked) return bad(res, "시도가 너무 많아요. 15분 뒤에 다시 해 주세요.", 429);
+  if (state.challengeRequired) {
+    if (!turnstileToken) {
+      return res.status(401).json({
+        error: "보안 확인을 완료해 주세요.",
+        challengeRequired: true,
+        turnstile: true,
+      });
+    }
+    let passed = false;
+    try { passed = await verifyTurnstile(turnstileToken, req.ip); } catch (_) { passed = false; }
+    if (!passed) {
+      const next = loginGuard.captchaFail(studentId);
+      if (next.locked) return bad(res, "시도가 너무 많아요. 15분 뒤에 다시 해 주세요.", 429);
+      return res.status(401).json({
+        error: "보안 확인에 실패했어요. 다시 체크해 주세요.",
+        challengeRequired: true,
+        turnstile: true,
+      });
+    }
+  }
+  const u = q.getStudent.get(studentId);
+  const stored = u ? u.pw_hash : DUMMY_PASSWORD_HASH;
+  const matches = checkPw(password, stored);
+  if (!u || !password || !matches) {
+    const next = loginGuard.fail(studentId);
+    if (next.locked) return bad(res, "시도가 너무 많아요. 15분 뒤에 다시 해 주세요.", 429);
+    const body = { error: "학번 또는 비밀번호가 맞지 않아요." };
+    if (next.challengeRequired) {
+      body.challengeRequired = true;
+      body.turnstile = true;
+    }
+    return res.status(401).json(body);
+  }
+  if (!String(u.pw_hash).startsWith("scrypt1$")) q.setPwHash.run(hashPw(password), u.student_id);
+  loginGuard.reset(studentId);
   const token = crypto.randomBytes(24).toString("hex");
   sessions.set(token, { id: u.student_id, exp: Date.now() + 24 * 3600 * 1000 });
   res.json({
@@ -527,11 +621,8 @@ app.post("/api/fault-report", (req, res) => {
   if (rawPhotos.length > 3) return bad(res, "사진은 3장까지 첨부할 수 있어요.");
   const photos = [];
   for (const item of rawPhotos) {
-    const dataUrl = String(item || "");
-    if (!dataUrl.startsWith("data:image/jpeg;base64,") || dataUrl.length > 240000) {
-      return bad(res, "사진 형식이 맞지 않아요. 다시 골라 주세요.");
-    }
-    photos.push(dataUrl);
+    if (!jpegDataUrlOk(item)) return bad(res, "사진 형식이 맞지 않아요. JPEG만 올릴 수 있어요.");
+    photos.push(String(item));
   }
   let prev = [];
   try { prev = u.fault_reports ? JSON.parse(u.fault_reports) : []; } catch { prev = []; }

@@ -114,7 +114,7 @@ service cloud.firestore {
       return p is string
         && p.size() >= 32
         && p.size() <= 240000
-        && p.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+');
+        && p.matches('data:image/jpeg;base64,/9j/[A-Za-z0-9+/=]+');
     }
     function validFaultReports(list) {
       return list is list
@@ -247,6 +247,13 @@ service cloud.firestore {
       allow read: if true;
       allow create, update: if isDevice();
       allow delete: if false;
+    }
+
+    match /auth_guards/{id} {
+      allow read, write: if false;
+    }
+    match /auth_challenges/{id} {
+      allow read, write: if false;
     }
   }
 }

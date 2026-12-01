@@ -26,5 +26,7 @@ window.UMBRELLA = {
   // - admin/device.html: 로그인 시 입력
   deviceEmail: "device@umbrella.local",
   verifyStudentUrl: "https://asia-northeast3-umbrella-c8cf0.cloudfunctions.net/verifyStudent",
-  deleteStudentUrl: "https://asia-northeast3-umbrella-c8cf0.cloudfunctions.net/deleteStudent"
+  deleteStudentUrl: "https://asia-northeast3-umbrella-c8cf0.cloudfunctions.net/deleteStudent",
+  loginGuardUrl: "https://asia-northeast3-umbrella-c8cf0.cloudfunctions.net/loginGuard",
+  turnstileSiteKey: "0x4AAAAAAGamcsabIyWDSA9D",
 };

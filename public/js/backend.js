@@ -9,6 +9,7 @@ import {
   getAuth,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  signInWithCustomToken,
   signOut,
   updateProfile,
   onAuthStateChanged,
@@ -242,7 +243,14 @@ function createLocalBackend() {
     });
     let data = null;
     try { data = await res.json(); } catch { data = {}; }
-    if (!res.ok) throw new Error(data.error || `요청 실패 (${res.status})`);
+    if (!res.ok) {
+      const err = new Error(data.error || `요청 실패 (${res.status})`);
+      if (data.challengeRequired) {
+        err.challengeRequired = true;
+        err.challenge = data.challenge || null;
+      }
+      throw err;
+    }
     return data;
   }
   const dev = { "X-Device-Key": DEVICE_KEY };
@@ -253,8 +261,8 @@ function createLocalBackend() {
       validatePassword(p.password);
       return api("POST", "/api/signup", p);
     },
-    async login({ studentId, password }) {
-      const r = await api("POST", "/api/login", { studentId, password });
+    async login({ studentId, password, turnstileToken }) {
+      const r = await api("POST", "/api/login", { studentId, password, turnstileToken });
       const user = {
         studentId, name: r.name, uid: studentId,
         activeRental: r.activeRental || null,
@@ -267,6 +275,9 @@ function createLocalBackend() {
         token: r.token, ...user, exp: Date.now() + SESSION_MS,
       }));
       return user;
+    },
+    async refreshLoginChallenge(studentId) {
+      return api("POST", "/api/auth/challenge", { studentId });
     },
     async getAuthHeaders() {
       try {
@@ -499,6 +510,28 @@ function createFirebaseBackend() {
     return ref.id;
   }
 
+  async function postLoginGuard(body) {
+    const url = cfg.loginGuardUrl
+      || (fb.projectId ? `https://asia-northeast3-${fb.projectId}.cloudfunctions.net/loginGuard` : "");
+    if (!url) throw new Error("로그인 확인 주소를 찾지 못했어요.");
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    let data = {};
+    try { data = await res.json(); } catch { data = {}; }
+    if (!res.ok) {
+      const err = new Error(data.error || "로그인에 실패했어요.");
+      if (data.challengeRequired) {
+        err.challengeRequired = true;
+        err.challenge = data.challenge || null;
+      }
+      throw err;
+    }
+    return data;
+  }
+
   return {
     mode: "firebase",
 
@@ -514,10 +547,23 @@ function createFirebaseBackend() {
       return { ok: true };
     },
 
-    async login({ studentId, password }) {
-      const cred = await signInWithEmailAndPassword(auth, studentEmail(studentId), password);
+    async login({ studentId, password, turnstileToken }) {
+      validatePassword(password);
+      const data = await postLoginGuard({
+        studentId,
+        password,
+        turnstileToken: turnstileToken || "",
+      });
+      if (!data.ok && !data.customToken) throw new Error("로그인에 실패했어요.");
+      const cred = data.customToken
+        ? await signInWithCustomToken(auth, data.customToken)
+        : await signInWithEmailAndPassword(auth, studentEmail(studentId), password);
       localStorage.setItem(FB_SESSION_KEY, JSON.stringify({ exp: Date.now() + SESSION_MS }));
       return userFromAuth(cred.user);
+    },
+
+    async refreshLoginChallenge(studentId) {
+      return postLoginGuard({ studentId, refresh: true });
     },
 
     /** 새로고침 후 Firebase Auth 세션 복구 (SESSION_MS 이내만) */
@@ -992,6 +1038,11 @@ export const backend = mode === "firebase" ? createFirebaseBackend() : createLoc
 
 export const signup = (p) => backend.signup(p);
 export const login = (p) => backend.login(p);
+export const refreshLoginChallenge = (studentId) => (
+  backend.refreshLoginChallenge
+    ? backend.refreshLoginChallenge(studentId)
+    : Promise.resolve({ challengeRequired: false })
+);
 export const restoreSession = () => backend.restoreSession();
 export const loginDevice = (password) => backend.loginDevice(password);
 export const logoutUser = () => backend.logout();
@@ -1026,15 +1077,28 @@ export const getAuthHeaders = () => (
   backend.getAuthHeaders ? backend.getAuthHeaders() : Promise.resolve({})
 );
 
+function jpegDataUrlOk(dataUrl) {
+  const s = String(dataUrl || "");
+  if (s.length < 32 || s.length > 240000) return false;
+  if (!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(s)) return false;
+  let binary = "";
+  try { binary = atob(s.slice("data:image/jpeg;base64,".length)); } catch { return false; }
+  if (binary.length < 32 || binary.length > 180000) return false;
+  if (binary.charCodeAt(0) !== 0xff || binary.charCodeAt(1) !== 0xd8 || binary.charCodeAt(2) !== 0xff) return false;
+  if (!binary.slice(-16).includes("\xff\xd9")) return false;
+  const lower = binary.toLowerCase();
+  if (lower.includes("<script") || lower.includes("<html") || lower.includes("<?php") || lower.includes("<svg")) {
+    return false;
+  }
+  return true;
+}
+
 function normalizeReportPhotos(raw) {
   const list = Array.isArray(raw) ? raw : [];
   if (list.length > 3) throw new Error("사진은 3장까지 첨부할 수 있어요.");
   return list.map((item) => {
-    const dataUrl = String(item || "");
-    if (!dataUrl.startsWith("data:image/jpeg;base64,") || dataUrl.length > 240000) {
-      throw new Error("사진 형식이 맞지 않아요. 다시 골라 주세요.");
-    }
-    return dataUrl;
+    if (!jpegDataUrlOk(item)) throw new Error("사진 형식이 맞지 않아요. JPEG만 올릴 수 있어요.");
+    return String(item);
   });
 }
 

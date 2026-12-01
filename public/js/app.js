@@ -28,9 +28,9 @@ import {
   paymentMethodLabel,
   CARD_ISSUERS,
   STATIONS,
-} from "/js/backend.js?v=123";
+} from "/js/backend.js?v=126";
 import { startQrScan, stopQrScan, setTorch, getTorchOn, fitQrVideoCover } from "/js/qr-scan.js?v=59";
-import { createDoorSync } from "/js/door-sync.js?v=7";
+import { createDoorSync } from "/js/door-sync.js?v=10";
 import {
   initCampusMap,
   selectStation,
@@ -95,7 +95,7 @@ const STATION_QR = Object.fromEntries(STATIONS.map((s) => [s.code, s.qr || s.cod
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const doorSync = createDoorSync(localStorage);
-/** 모터는 140도, 화면은 90도. 진행률·시간은 모터와 같다. */
+/** 모터는 120도, 화면은 90도. 진행률·시간은 모터와 같다. */
 const DOOR_TURN = -90;
 let activeMotion = null;
 let pendingLead = null;
@@ -869,6 +869,71 @@ function cleanStudentId(value) {
   return String(value || "").replace(/[\s\u200B-\u200D\uFEFF]/g, "");
 }
 
+let turnstileToken = "";
+let turnstileWidgetId = null;
+let turnstileNeeded = false;
+let turnstileForChallenge = false;
+let turnstileGen = 0;
+
+function turnstileSiteKey() {
+  return (window.UMBRELLA && window.UMBRELLA.turnstileSiteKey) || "";
+}
+
+function waitForTurnstile() {
+  return new Promise((resolve) => {
+    if (window.turnstile) { resolve(); return; }
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (window.turnstile || Date.now() - started > 8000) {
+        clearInterval(timer);
+        resolve();
+      }
+    }, 50);
+  });
+}
+
+function renderTurnstile() {
+  const box = $("loginChallenge");
+  if (!box || !window.turnstile || !turnstileSiteKey()) return;
+  const gen = ++turnstileGen;
+  turnstileToken = "";
+  turnstileForChallenge = false;
+  if (turnstileWidgetId != null) {
+    window.turnstile.remove(turnstileWidgetId);
+    turnstileWidgetId = null;
+  }
+  turnstileWidgetId = window.turnstile.render("#loginTurnstile", {
+    sitekey: turnstileSiteKey(),
+    theme: "light",
+    language: "ko",
+    appearance: "always",
+    callback: (token) => {
+      if (gen !== turnstileGen) return;
+      turnstileToken = token;
+      turnstileForChallenge = true;
+    },
+    "expired-callback": () => {
+      if (gen !== turnstileGen) return;
+      turnstileToken = "";
+      turnstileForChallenge = false;
+    },
+    "error-callback": () => {
+      if (gen !== turnstileGen) return;
+      turnstileToken = "";
+      turnstileForChallenge = false;
+    },
+  });
+}
+
+async function mountTurnstile() {
+  const box = $("loginChallenge");
+  if (!box) return;
+  box.classList.add("on");
+  await waitForTurnstile();
+  if (turnstileWidgetId != null) return;
+  renderTurnstile();
+}
+
 async function login() {
   const studentId = cleanStudentId($("sid").value);
   const password = $("pw").value.replace(/[\u200B-\u200D\uFEFF]/g, "");
@@ -877,8 +942,22 @@ async function login() {
     $("loginErr").textContent = "학번은 숫자 6~10자리로 입력해 주세요.";
     return;
   }
+  if (turnstileNeeded && !turnstileForChallenge) {
+    $("loginErr").textContent = "보안 확인을 완료해 주세요.";
+    return;
+  }
+  const challengeAlreadyRequired = turnstileNeeded;
+  const button = $("loginBtn");
+  button.disabled = true;
   try {
-    const res = await apiLogin({ studentId, password });
+    const res = await apiLogin({
+      studentId,
+      password,
+      turnstileToken: turnstileToken || "",
+    });
+    turnstileNeeded = false;
+    turnstileForChallenge = false;
+    renderTurnstile();
     applyUser(res);
     $("pw").value = "";
     const fromHash = readStationFromHash();
@@ -888,7 +967,14 @@ async function login() {
     tick();
     show("v-home", { tab: "home" });
   } catch (e) {
+    const firstChallenge = !!(e && e.challengeRequired && !turnstileNeeded);
+    if (e && e.challengeRequired) turnstileNeeded = true;
+    // 세 번째 실패 응답에서 바로 다시 확인한다. 그 다음 실패도 확인할 때마다 다시 시작한다.
+    if (firstChallenge || (challengeAlreadyRequired && turnstileForChallenge)) renderTurnstile();
+    else if (turnstileToken) turnstileForChallenge = true;
     $("loginErr").textContent = friendlyError(e);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -957,6 +1043,7 @@ function enterAuth(which, { instant = false } = {}) {
   if (root) root.classList.remove("login-reveal-run");
   const shown = show(id, { instant });
   playAuthReveal(id);
+  if (!signup) mountTurnstile();
   return shown;
 }
 
