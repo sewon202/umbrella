@@ -937,6 +937,25 @@ async function mountTurnstile() {
   renderTurnstile();
 }
 
+let loginSpinTimer = 0;
+
+function armLoginSpinner() {
+  clearTimeout(loginSpinTimer);
+  const el = $("loginLoading");
+  if (el) el.hidden = true;
+  loginSpinTimer = setTimeout(() => {
+    const box = $("loginLoading");
+    if (box) box.hidden = false;
+  }, 500);
+}
+
+function clearLoginSpinner() {
+  clearTimeout(loginSpinTimer);
+  loginSpinTimer = 0;
+  const el = $("loginLoading");
+  if (el) el.hidden = true;
+}
+
 async function login() {
   const studentId = cleanStudentId($("sid").value);
   const password = $("pw").value.replace(/[\u200B-\u200D\uFEFF]/g, "");
@@ -952,6 +971,7 @@ async function login() {
   const challengeAlreadyRequired = turnstileNeeded;
   const button = $("loginBtn");
   button.disabled = true;
+  armLoginSpinner();
   try {
     const res = await apiLogin({
       studentId,
@@ -968,6 +988,7 @@ async function login() {
     if (authHash()) history.replaceState(null, "", location.pathname + location.search);
     syncUserChrome();
     tick();
+    clearLoginSpinner();
     show("v-home", { tab: "home" });
   } catch (e) {
     const firstChallenge = !!(e && e.challengeRequired && !turnstileNeeded);
@@ -978,6 +999,7 @@ async function login() {
     $("loginErr").textContent = friendlyError(e);
   } finally {
     button.disabled = false;
+    clearLoginSpinner();
   }
 }
 

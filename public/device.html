@@ -420,8 +420,12 @@ $("station").onchange = () => {
 $("slot").onchange = refreshSensorEvents;
 
 (async () => {
-  try { await ensureAuth(); } catch (e) { $("msg").textContent = friendlyError(e); }
-  startPresenceWatch();
+  try {
+    await ensureAuth();
+    startPresenceWatch();
+  } catch (e) {
+    $("msg").textContent = friendlyError(e);
+  }
   refresh();
   // 헬스/최근로그만 주기 갱신 — IR·온라인은 onSnapshot이 실시간
   setInterval(() => {

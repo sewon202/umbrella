@@ -5,7 +5,9 @@ service cloud.firestore {
       return request.auth != null;
     }
     function isDevice() {
-      return signedIn() && request.auth.token.email == 'device@umbrella.local';
+      return signedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'device@umbrella.local';
     }
     function isOwner(uid) {
       return signedIn() && request.auth.uid == uid;
@@ -223,9 +225,11 @@ service cloud.firestore {
         && request.resource.data.done == 0
         && request.resource.data.done_at == null
         && (!deviceTestAction(request.resource.data.action) || isDevice());
+      // done 재시도·누락 필드(구 데이터) 허용; device만 done/done_at 만 변경
       allow update: if isDevice()
         && request.resource.data.done == 1
-        && resource.data.done == 0;
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done', 'done_at'])
+        && (resource.data.get('done', 0) == 0 || resource.data.get('done', 0) == 1);
     }
 
     // 보드 이벤트 — 기록은 device만, 앱 애니메이션용 읽기는 로그인 사용자
@@ -238,9 +242,9 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // 거점 메타/하트비트 — 공개 읽기, 쓰기는 device만
+    // 거점 하트비트 — 보드 IP와 RFID가 들어 있어 device만 읽는다
     match /stations/{id} {
-      allow read: if true;
+      allow read: if isDevice();
       allow create, update: if isDevice();
       allow delete: if false;
     }

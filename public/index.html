@@ -29,7 +29,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
-<link rel="stylesheet" href="/css/app.css?v=129">
+<link rel="stylesheet" href="/css/app.css?v=131">
 </head>
 <body class="auth-login no-tab">
 <main>
@@ -770,8 +770,12 @@
   </div>
 </div>
 
+<div id="loginLoading" class="login-spin" hidden>
+  <div class="login-spin-dot" role="status" aria-label="로그인 중"></div>
+</div>
+
 <script src="/firebase-config.js?v=4"></script>
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
-<script type="module" src="/js/app.js?v=168"></script>
+<script type="module" src="/js/app.js?v=170"></script>
 </body>
 </html>

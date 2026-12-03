@@ -1,4 +1,27 @@
 /* Soongsil UI + Toss-like mobile UX */
+@keyframes loginSpin {
+  to { transform: rotate(360deg); }
+}
+.login-spin {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.login-spin[hidden] { display: none !important; }
+.login-spin-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid rgba(0, 155, 203, 0.22);
+  border-top-color: var(--ssu);
+  animation: loginSpin 0.7s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .login-spin-dot { animation: none; }
+}
 :root {
   --ssu: #009BCB;
   --ssu-deep: #007AA3;
