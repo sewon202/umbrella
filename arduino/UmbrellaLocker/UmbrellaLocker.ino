@@ -3,7 +3,7 @@
 
   문은 "명령"으로만 열린다 (웹앱 대여/반납 → Firestore `commands`).
     open         대여. IR로 우산이 사라지면 잠시 후 자동 닫힘
-    open_return  반납. RFID+IR(또는 IR만 5초)로 우산을 확인하면 잠시 후 자동 닫힘
+    open_return  반납. RFID+IR(또는 IR만 1.8초)로 우산을 확인하면 잠시 후 자동 닫힘
   보드는 진행 상황을 `device_events` 로 올리고(open / rfid / return_ok / auto_close…)
   웹앱은 그 이벤트를 보고 문 닫힘 애니메이션·화면 전환을 맞춘다.
 
@@ -19,12 +19,12 @@
   핀: RFID1 SS D8 / RST D7, RFID2 SS D10 / RST D9, Servo1 D6 / Servo2 D5, IR1 D2 / IR2 D3
       SPI 공용: SCK D13, MOSI D11, MISO D12. 전원은 두 모듈 모두 3.3V 이다. 5V에 물리면 안 된다.
       슬롯1 = 모터2·RFID1·IR2, 슬롯2 = 모터1·RFID2·IR1.
-      두 SS를 먼저 HIGH로 끈 다음 한쪽만 초기화한다. 다른 쪽은 RST LOW라 MISO를 잡지 않는다.
+      두 SS를 먼저 HIGH로 끈 다음 하나씩 초기화한다. SS가 HIGH인 칩은 MISO를 놓는다.
       서보는 라이브러리를 쓰지 않는다. UNO R4 Servo는 D5·D6이 타이머를 나눠
       슬롯 1을 움직이면 슬롯 2 펄스도 같이 바뀐다. 움직이는 동안 그 핀에 펄스를 보내고,
       닫힌 각도(120°)인 문만 20ms마다 그 각도를 유지한다. 열린 문은 힘을 주지 않는다.
-      RFID는 IR처럼 매 루프 읽는다. 부팅 때 한 번만 초기화하고
-      안테나는 켜 둔다. 읽을 때마다 리셋하면 카드가 사라진다.
+      RFID는 IR처럼 매 루프 읽는다. 부팅 때 한 번 초기화하고 안테나는 켜 둔다.
+      읽을 때마다 리셋하면 카드가 사라진다. 설정 레지스터가 바뀐 칩(전압 강하 리셋)만 다시 초기화한다.
       RGB 모듈: R=A1, G=A2, B=A3 (아날로그, V=5V 공통양극).
       부팅~Wi-Fi 연결 중에만 무지개. 연결 시도가 끝나면 끔.
   업로드 전 WIFI_* 와 STATION_CODE 를 현장 값으로 바꾸세요.
@@ -71,25 +71,24 @@ const bool IR_ACTIVE_LOW = true;
 // 각도가 커지면 반시계라서, 열림 120→0(시계) / 닫힘 0→120.
 const int DOOR_CLOSED_DEG = 120;
 const int DOOR_OPEN_DEG   = 0;
-const unsigned long RFID_COOLDOWN_MS     = 400;
 const unsigned long IR_HOLD_MS           = 350;    // 반납: 태그 후 IR 연속 감지
 const unsigned long IR_GONE_STABLE_MS    = 250;    // 대여: IR 연속 미감지
 const unsigned long OPEN_PRESENT_WAIT_MS = 700;    // 대여: 처음부터 비어 있으면 꺼냄 감지로 전환
 const unsigned long RETURN_IR_ONLY_MS    = 1800;   // 반납: 태그 없이 IR만 이 시간이면 인정
 const unsigned long AUTO_CLOSE_DELAY_MS  = 300;    // 감지 후 닫기까지 대기
 const unsigned long OPEN_MAX_MS          = 25000;  // 안전: 강제 닫힘
-const unsigned long POLL_MS              = 80;     // 문 명령은 쉬는 틈마다 바로 확인
 const int DOOR_STEP_DEG                   = 1;
 const unsigned long DOOR_STEP_MS          = 12;    // 120도 ≈ 1.44초. 프레임마다 1도만 움직인다.
 const int DOOR_TRAVEL_DEG                 = DOOR_CLOSED_DEG > DOOR_OPEN_DEG
                                               ? DOOR_CLOSED_DEG - DOOR_OPEN_DEG
                                               : DOOR_OPEN_DEG - DOOR_CLOSED_DEG;
 const unsigned long SERVO_SWEEP_MS        = (DOOR_TRAVEL_DEG / DOOR_STEP_DEG) * DOOR_STEP_MS;
-const unsigned long PRESENCE_MS          = 12000;  // 평소 하트비트. IR 변화는 따로
-const unsigned long PRESENCE_BUSY_MS     = 8000;   // 문 감시 중 하트비트
 const unsigned long IR_REPORT_MIN_MS     = 15;     // IR 엣지 디바운스
 const unsigned long RFID_MISS_MS         = 600;    // 카드가 떨어진 뒤 미인식으로 바꾸는 시간
-const unsigned long WIFI_RETRY_MS        = 10000;
+const uint8_t RFID_MISS_COUNT            = 8;      // 연속으로 놓친 횟수. 통신이 느리면 3번만으로도 600ms가 차서, 있는 카드를 떨어진 것으로 지운다.
+const unsigned long SENSE_RFID_MS        = 15000;  // 장치 테스트: 카드 대기
+const unsigned long WIFI_RETRY_MS        = 10000;  // 다시 연결을 시도하기 전 쉬는 시간
+const unsigned long WIFI_JOIN_MS         = 12000;  // 한 번의 연결 시도를 기다리는 시간
 const unsigned long WIRED_TIMEOUT_MS     = 5000;
 const unsigned long TOKEN_REFRESH_MS     = 50UL * 60UL * 1000UL;
 // 이보다 오래된 문 명령은 슬롯이 섞여 다시 열리지 않게, 모터를 움직이지 않고 done 만 한다.
@@ -108,13 +107,13 @@ enum DoorState : uint8_t {
 struct Slot {
   uint8_t id = 0;
   int angle = DOOR_CLOSED_DEG;
-  unsigned long lastTagMs = 0;
   DoorState door = DOOR_IDLE;
   unsigned long stateAt = 0;   // 현재 상태 진입 시각
   unsigned long openedAt = 0;  // 문 연 시각 (OPEN_MAX)
   unsigned long irSince = 0;   // IR 연속 감지/미감지 시작
   bool rfidOk = false;
-  unsigned long senseRfidUntil = 0; // device 테스트: 카드 대기 만료 시각
+  bool senseRfid = false;      // device 테스트: 카드 대기 중
+  unsigned long senseRfidAt = 0;
   String cmd;                  // 문을 연 명령 id (이벤트에 첨부)
 };
 
@@ -125,8 +124,15 @@ bool wiredMode = false;
 unsigned long lastPingMs = 0;
 unsigned long lastPollMs = 0;
 unsigned long lastPresenceMs = 0;
+unsigned long lastPresenceTryMs = 0;
 unsigned long lastIrReportMs = 0;
+unsigned long lastHbFailLogMs = 0;
+unsigned long lastPollFailLogMs = 0;
 unsigned long lastWifiTryMs = 0;
+bool wifiJoining = false;
+bool wifiLost = false;
+unsigned long wifiJoinAt = 0;
+unsigned long dnsFailAt = 0;
 unsigned long tokenAtMs = 0;
 String idToken;
 int lastHttpStatus = 0;
@@ -145,6 +151,13 @@ void rememberCommand(const String& id) {
   seenCmd[seenCmdPos] = id;
   seenCmdPos = (seenCmdPos + 1) % 8;
 }
+
+/** 같은 실패 로그는 10초에 한 번. Wi-Fi가 끊긴 동안 매 루프 찍으면 9600bps 시리얼이 루프를 늦춘다. */
+void logThrottled(const char* msg, unsigned long& lastAt) {
+  if (lastAt && millis() - lastAt < 10000UL) return;
+  lastAt = millis();
+  Serial.println(msg);
+}
 bool netReadyOnce = false;
 bool lastIr1 = false;
 bool lastIr2 = false;
@@ -152,35 +165,106 @@ bool irEdgeInit = false;
 bool presenceDirty = false;  // IR·RFID 변화 → 다음 여유 때 presence PATCH
 String rfidSeen[2];
 unsigned long rfidMissSince[2] = { 0, 0 };
+uint8_t rfidMisses[2] = { 0, 0 };
 
 // HTTP Date / NTP 로 맞춘 UTC 시계 (이벤트 created_at)
-unsigned long clockEpochSec = 0;
-unsigned long clockAtMs = 0;
+// 둘 다 초 단위라 "그 초의 0ms"는 실제 시각보다 늦거나 같다. 받을 때마다 0ms로 다시 맞추면
+// 최대 1초 늦고 응답마다 앞뒤로 흔들려 created_at 순서가 뒤집힌다. 웹은 문 시작 이벤트의
+// created_at 으로 화면 문을 모터에 맞추므로, 하한보다 늦을 때만 올리고 그 사이는 millis 로 잇는다.
+// 보드는 수정 없이 내부 발진기로 돈다(약 ±1%, 나쁠 때 ±2%). 빠르면 하한과의 간격이 계속 커지므로
+// 그 증가 속도만큼만 시계를 늦춘다. 시각을 한꺼번에 되돌리지는 않아 이벤트 순서가 유지된다.
+bool clockSet = false;
+uint64_t clockAnchorEpochMs = 0;
+unsigned long clockAnchorMs = 0;
+unsigned long clockSlowMsPerSec = 0;  // 장치 1초마다 이 밀리초만큼 천천히 간다. 0..40
+unsigned long clockWindowAt = 0;
+unsigned long clockSlackMin = 0xFFFFFFFFUL;
+uint8_t clockWindowN = 0;
+bool clockHavePrev = false;
+long clockSlackPrev = 0;
 
 // ---------- 시계 ----------
-void setClock(unsigned long epochSec) {
-  clockEpochSec = epochSec;
-  clockAtMs = millis();
+uint64_t clockNowMs() {
+  const unsigned long d = millis() - clockAnchorMs;
+  unsigned long slow = 0;
+  if (clockSlowMsPerSec) {
+    slow = (unsigned long)(((uint64_t)d * clockSlowMsPerSec) / 1000ULL);
+    if (slow > d) slow = d;
+  }
+  return clockAnchorEpochMs + (d - slow);
+}
+
+void anchorClock(uint64_t epochMs) {
+  clockAnchorEpochMs = epochMs;
+  clockAnchorMs = millis();
+  clockSet = true;
+  clockSlowMsPerSec = 0;
+  clockWindowAt = clockAnchorMs;
+  clockSlackMin = 0xFFFFFFFFUL;
+  clockWindowN = 0;
+  clockHavePrev = false;
+}
+
+void setClockSlew(unsigned long perSec) {
+  if (perSec > 40UL) perSec = 40UL;
+  if (perSec == clockSlowMsPerSec) return;
+  if (clockSet) {
+    const uint64_t now = clockNowMs();
+    clockAnchorEpochMs = now;
+    clockAnchorMs = millis();
+  }
+  clockSlowMsPerSec = perSec;
+}
+
+/** epochSec 초가 이미 시작됐다는 것만 안다(HTTP Date, NTP). */
+void noteClockSec(unsigned long epochSec) {
+  if (epochSec <= 1700000000UL) return;
+  const uint64_t low = (uint64_t)epochSec * 1000ULL;
+  if (!clockSet) { anchorClock(low); return; }
+  const uint64_t cur = clockNowMs();
+  // 하한보다 늦거나, 지연을 넉넉히 쳐도 5초 넘게 앞서면(잘못 맞춰짐) 그 하한으로 맞춘다
+  if (low > cur || cur - low > 5000ULL) { anchorClock(low); return; }
+  const unsigned long slack = (unsigned long)(cur - low);
+  if (slack < clockSlackMin) clockSlackMin = slack;
+  if (clockWindowN < 255) clockWindowN++;
+  if (millis() - clockWindowAt < 10000UL) return;
+  if (clockWindowN >= 8 && clockHavePrev) {
+    // 통신 지연은 두 구간의 최소 간격에서 빠진다. 간격이 커지면 발진기가 빠른 것이다.
+    // 한 구간만 어긋나도 속도를 크게 내리지 않는다. 내리면 빠른 발진기에서 시각이 계속 앞선다.
+    const long gain = (long)clockSlackMin - clockSlackPrev;
+    const long crystal = gain + (long)clockSlowMsPerSec * 10L;
+    long want = (long)clockSlowMsPerSec;
+    if (crystal > 80) want = crystal / 10;
+    else if (crystal < -80) want = (long)clockSlowMsPerSec + crystal / 10;
+    if (want < 0) want = 0;
+    if (want > 40) want = 40;
+    if (clockSlackMin > 500UL && want < (long)clockSlowMsPerSec) want = (long)clockSlowMsPerSec;
+    const long slew = (long)clockSlowMsPerSec;
+    if (want > slew + 10) want = slew + 10;
+    if (want < slew - 4) want = slew - 4;
+    setClockSlew((unsigned long)want);
+  }
+  if (clockWindowN >= 8) {
+    clockSlackPrev = (long)clockSlackMin;
+    clockHavePrev = true;
+  }
+  clockWindowAt = millis();
+  clockSlackMin = 0xFFFFFFFFUL;
+  clockWindowN = 0;
 }
 
 unsigned long nowEpochSec() {
-  if (clockEpochSec) return clockEpochSec + (millis() - clockAtMs) / 1000;
-  unsigned long t = WiFi.getTime();
-  if (t > 1700000000UL) { setClock(t); return t; }
-  return 0;
+  if (!clockSet) noteClockSec(WiFi.getTime());
+  if (!clockSet) return 0;
+  return (unsigned long)(clockNowMs() / 1000);
 }
 
 String epochMsString() {
-  unsigned long sec = nowEpochSec();
-  if (!sec) {
-    unsigned long t = WiFi.getTime();
-    if (t > 1700000000UL) { setClock(t); sec = t; }
-  }
-  if (!sec) return "0";
-  unsigned long d = millis() - clockAtMs;
+  if (!nowEpochSec()) return "0";  // 시계가 없으면 nowEpochSec가 NTP로 맞춰 본다
+  const uint64_t ms = clockNowMs();
   char tail[4];
-  snprintf(tail, sizeof tail, "%03u", (unsigned)(d % 1000));
-  return String(sec) + tail;
+  snprintf(tail, sizeof tail, "%03u", (unsigned)(ms % 1000));
+  return String((unsigned long)(ms / 1000)) + tail;
 }
 
 /** "Tue, 04 Nov 2026 03:12:45 GMT" → UTC epoch 초 (실패 0) */
@@ -256,7 +340,103 @@ byte initReader(uint8_t index, bool holdOther) {
   return ver;
 }
 
-void initAllReaders(bool log) {
+bool chipAnswers(byte ver) {
+  return ver != 0x00 && ver != 0xFF;
+}
+
+// PCD_Init이 쓰는 설정 레지스터. 카드 폴링은 이 값을 바꾸지 않으므로
+// 달라졌다면 칩이 전압 강하 등으로 리셋된 것이다.
+const MFRC522::PCD_Register RFID_SIG_REGS[] = {
+  MFRC522::ModeReg, MFRC522::TxControlReg, MFRC522::TxASKReg, MFRC522::TModeReg,
+  MFRC522::TPrescalerReg, MFRC522::TReloadRegH, MFRC522::TReloadRegL
+};
+const uint8_t RFID_SIG_N = sizeof(RFID_SIG_REGS) / sizeof(RFID_SIG_REGS[0]);
+const unsigned long RFID_CHECK_MS = 1000;  // 리더마다 점검 간격
+const unsigned long RFID_RETRY_MS = 5000;  // 칩이 응답하지 않을 때 다시 초기화하는 간격
+
+struct ReaderHealth {
+  byte sig[RFID_SIG_N];
+  bool chipOk = false;
+  bool sigCheck = true;            // 안테나는 켜져 있는데 값만 계속 바뀌는 칩이면 끈다
+  uint8_t oddResets = 0;
+  unsigned long oddWindowAt = 0;
+  unsigned long checkedAt = 0;
+};
+ReaderHealth readerHealth[2];
+
+enum ReaderCheck : uint8_t { READER_OK, READER_GONE, READER_RESET, READER_ODD };
+
+void readSignature(uint8_t index, byte* out) {
+  ssAllHigh();
+  for (uint8_t k = 0; k < RFID_SIG_N; k++) out[k] = rfidDev[index].PCD_ReadRegister(RFID_SIG_REGS[k]);
+}
+
+void rememberReader(uint8_t index, byte ver) {
+  ReaderHealth& h = readerHealth[index];
+  h.chipOk = chipAnswers(ver);
+  readSignature(index, h.sig);
+  h.checkedAt = millis();
+}
+
+uint8_t inspectReader(uint8_t index) {
+  ssAllHigh();
+  MFRC522& reader = rfidDev[index];
+  if (!chipAnswers(reader.PCD_ReadRegister(MFRC522::VersionReg))) return READER_GONE;
+  if ((reader.PCD_ReadRegister(MFRC522::TxControlReg) & 0x03) != 0x03) return READER_RESET;  // 안테나 꺼짐
+  const ReaderHealth& h = readerHealth[index];
+  if (!h.sigCheck) return READER_OK;
+  byte now[RFID_SIG_N];
+  readSignature(index, now);
+  return memcmp(now, h.sig, RFID_SIG_N) == 0 ? READER_OK : READER_ODD;
+}
+
+void printReaderTag(uint8_t index) {
+  Serial.print("[RFID] RFID"); Serial.print(index + 1);
+}
+
+/** 리셋됐거나 응답하지 않는 리더만 다시 초기화한다. 정상인 리더와 안테나는 건드리지 않는다. */
+void checkReader(uint8_t index) {
+  ReaderHealth& h = readerHealth[index];
+  h.checkedAt = millis();
+  if (h.chipOk) {
+    uint8_t r = inspectReader(index);
+    if (r != READER_OK) r = inspectReader(index);  // 한 번 더 읽어 SPI 잡음은 넘긴다
+    if (r == READER_OK) return;
+    if (r == READER_ODD) {
+      if (millis() - h.oddWindowAt > 60000UL) { h.oddWindowAt = millis(); h.oddResets = 0; }
+      if (++h.oddResets > 3) {
+        h.sigCheck = false;
+        printReaderTag(index); Serial.println(" 설정값이 계속 바뀜 — 설정 점검 끔 (안테나·응답 점검은 유지)");
+        return;
+      }
+    }
+    printReaderTag(index); Serial.println(r == READER_GONE ? " 응답 없음 → 다시 초기화" : " 리셋됨 → 다시 초기화");
+  }
+  const byte ver = initReader(index, false);
+  if (chipAnswers(ver) != h.chipOk) {
+    printReaderTag(index); Serial.print(" ver=0x"); Serial.print(ver, HEX);
+    Serial.println(chipAnswers(ver) ? " 연결됨" : " — 칩 응답 없음");
+  }
+  rememberReader(index, ver);
+}
+
+/** 문이 움직인 뒤: 응답하던 리더만 점검한다. 없는 칩 재시도는 주기 점검에 맡긴다. */
+void checkReadersAfterMove() {
+  for (uint8_t i = 0; i < 2; i++) {
+    if (readerHealth[i].chipOk) checkReader(i);
+  }
+}
+
+/** 루프에서 리더를 하나씩 점검한다. 정상이면 레지스터 몇 개만 읽는다. */
+void serviceReaders() {
+  for (uint8_t i = 0; i < 2; i++) {
+    const ReaderHealth& h = readerHealth[i];
+    const unsigned long every = h.chipOk ? RFID_CHECK_MS : RFID_RETRY_MS;
+    if (millis() - h.checkedAt >= every) { checkReader(i); return; }
+  }
+}
+
+void initAllReaders() {
   ssAllHigh();
   resetHold(0);
   resetHold(1);
@@ -270,18 +450,15 @@ void initAllReaders(bool log) {
   pinMode(RST_PINS[1], OUTPUT);
   digitalWrite(RST_PINS[0], HIGH);
   digitalWrite(RST_PINS[1], HIGH);
-  if (!log) return;
   const byte vers[2] = { ver0, ver1 };
   for (uint8_t i = 0; i < 2; i++) {
+    rememberReader(i, vers[i]);
     Serial.print("[BOOT] RFID"); Serial.print(i + 1); Serial.print(" ver=0x");
     Serial.print(vers[i], HEX);
-    if (vers[i] == 0x00 || vers[i] == 0xFF) Serial.print(" — 칩 응답 없음 (3.3V/SCK/MOSI/MISO/SS/RST)");
+    if (!chipAnswers(vers[i])) Serial.print(" — 칩 응답 없음 (3.3V/SCK/MOSI/MISO/SS/RST)");
     Serial.println();
   }
-}
-
-void recoverRfid() {
-  initAllReaders(false);
+  readerHealth[1].checkedAt = millis() - RFID_CHECK_MS / 2;  // 두 리더 점검 시점을 엇갈린다
 }
 
 String uidToString(const MFRC522::Uid& uid) {
@@ -366,8 +543,7 @@ Slot* armStartSlot = nullptr;
 const char* armStartAction = "";
 
 void postServoStartAsync(Slot& s, const char* action);
-void sipDetachedHttp();
-void dropDetachedHttp();
+void finishDetachedHttp();
 
 void armMotorStart(Slot& s, const char* action) {
   armStartSlot = &s;
@@ -381,16 +557,18 @@ void flushMotorStart() {
   postServoStartAsync(*armStartSlot, armStartAction);
 }
 
-void moveDoor(Slot& s, int target) {
+/** 프레임마다 1도씩 움직인다. 첫 펄스부터 마지막 프레임까지 걸린 시간(ms)을 돌려준다. */
+unsigned long moveDoor(Slot& s, int target) {
   if (s.angle == target) {
     flushMotorStart();
-    return;
+    return 0;
   }
   Serial.print("[SERVO] slot "); Serial.print(s.id);
   Serial.print(" "); Serial.print(s.angle); Serial.print(" -> "); Serial.println(target);
-  if (!ENABLE_SERVO) { s.angle = target; return; }
+  if (!ENABLE_SERVO) { s.angle = target; return 0; }
   const int dir = target > s.angle ? 1 : -1;
   bool armed = false;
+  const unsigned long sweepStart = millis();
   while (s.angle != target) {
     int next = s.angle + dir;
     if ((dir > 0 && next > target) || (dir < 0 && next < target)) next = target;
@@ -409,23 +587,25 @@ void moveDoor(Slot& s, int target) {
     const unsigned long used = micros() - frameStart;
     if (used < frameUs) waitBusyUs(frameUs - used);
   }
-  sipDetachedHttp();
+  return millis() - sweepStart;
 }
 
-void openDoor(Slot& s) {
+unsigned long openDoor(Slot& s) {
   ledForce = 1;
   showLed();
-  moveDoor(s, DOOR_OPEN_DEG);
+  const unsigned long sweepMs = moveDoor(s, DOOR_OPEN_DEG);
   ledForce = 0;
-  recoverRfid();
+  checkReadersAfterMove();
+  return sweepMs;
 }
 
-void closeDoor(Slot& s) {
+unsigned long closeDoor(Slot& s) {
   ledForce = 2;
   showLed();
-  moveDoor(s, DOOR_CLOSED_DEG);
+  const unsigned long sweepMs = moveDoor(s, DOOR_CLOSED_DEG);
   ledForce = 0;
-  recoverRfid();
+  checkReadersAfterMove();
+  return sweepMs;
 }
 
 // ---------- 링크 ----------
@@ -442,7 +622,7 @@ void updateLinkMode() {
 }
 
 // ---------- 이벤트 ----------
-void reportEventFirebase(const Slot& s, const char* kind, const String& extra,
+void reportEventFirebase(uint8_t slotNo, const char* cmd, const char* kind, const String& extra,
                          const char* phase, unsigned long moveMs, unsigned long sinceStart);
 void enqueueEvent(const Slot& s, const char* kind, const String& extra);
 bool enqueueDone(const String& id);
@@ -486,22 +666,25 @@ void finishWatch(Slot& s, const char* action) {
   s.door = DOOR_IDLE;
   announceServoStart(s, action);
   const unsigned long t0 = millis();
-  closeDoor(s);
-  const unsigned long elapsed = millis() - t0;
-  const unsigned long sweep = elapsed;
+  const unsigned long sweep = closeDoor(s);
   Serial.print("[DOOR] "); Serial.print(action); Serial.print(" slot "); Serial.println(s.id);
   reportServo(s, action, "done", sweep, t0);
   s.cmd = "";
 }
 
-void updateWatch(Slot& s) {
+/**
+ * canMove=false: HTTPS를 기다리는 중(pauseNet)이다. 상태만 넘기고 닫기는 루프에서 한다.
+ * 닫기는 1.4초 동안 모터를 돌린다. 요청 도중에 하면 그 요청 시간이 지나 버리고,
+ * 다른 문이 막 움직이기 시작한 순간(시작 알림 전송 중)이면 모터가 겹친다.
+ */
+void updateWatch(Slot& s, bool canMove) {
   if (s.door == DOOR_IDLE) return;
   const unsigned long now = millis();
   const bool present = irPresent(s);
   const bool isReturn = s.door >= RET_WAIT_DETECT;
 
   if (now - s.openedAt >= OPEN_MAX_MS) {
-    finishWatch(s, isReturn ? "auto_close_return_timeout" : "auto_close_timeout");
+    if (canMove) finishWatch(s, isReturn ? "auto_close_return_timeout" : "auto_close_timeout");
     return;
   }
 
@@ -520,7 +703,7 @@ void updateWatch(Slot& s) {
       return;
     }
     case RET_WAIT_DELAY:
-      if (now - s.stateAt >= AUTO_CLOSE_DELAY_MS) finishWatch(s, "auto_close_return");
+      if (canMove && now - s.stateAt >= AUTO_CLOSE_DELAY_MS) finishWatch(s, "auto_close_return");
       return;
 
     case RENT_WAIT_PRESENT:
@@ -549,17 +732,27 @@ void updateWatch(Slot& s) {
         s.irSince = 0;
         return;
       }
-      if (now - s.stateAt >= AUTO_CLOSE_DELAY_MS) finishWatch(s, "auto_close");
+      if (canMove && now - s.stateAt >= AUTO_CLOSE_DELAY_MS) finishWatch(s, "auto_close");
       return;
     default:
       return;
   }
 }
 
-/** 동작하는 단독 스케치와 같다. REQA로 새 카드를 보고, 올려 둔 카드는 WUPA로 다시 본다. */
+void serviceDoors() {
+  for (Slot& s : slots) updateWatch(s, true);
+}
+
+/**
+ * WUPA 한 번으로 새 카드(IDLE)와 읽은 뒤 재운 카드(HALT)를 모두 깨운다.
+ * REQA를 먼저 보내면 빈 리더에서 25ms 타임아웃을 한 번 더 기다린다.
+ * 앞의 레지스터 세 줄은 PICC_IsNewCardPresent가 요청 전에 하는 준비와 같다.
+ */
 bool readPresentCard(MFRC522& reader) {
   ssAllHigh();
-  if (reader.PICC_IsNewCardPresent() && reader.PICC_ReadCardSerial()) return true;
+  reader.PCD_WriteRegister(MFRC522::TxModeReg, 0x00);
+  reader.PCD_WriteRegister(MFRC522::RxModeReg, 0x00);
+  reader.PCD_WriteRegister(MFRC522::ModWidthReg, 0x26);
   byte atqa[2];
   byte sz = sizeof(atqa);
   const MFRC522::StatusCode st = reader.PICC_WakeupA(atqa, &sz);
@@ -571,7 +764,7 @@ void publishRfid(Slot& s, const String& uid) {
   const uint8_t idx = s.id - 1;
   const bool changed = rfidSeen[idx] != uid;
   rfidSeen[idx] = uid;
-  rfidMissSince[idx] = 0;
+  rfidMisses[idx] = 0;
   if (changed) {
     presenceDirty = true;
     Serial.print("[RFID] slot "); Serial.print(s.id);
@@ -586,31 +779,31 @@ void publishRfid(Slot& s, const String& uid) {
     reportEvent(s, "rfid", uid);
     return;
   }
-  if (s.senseRfidUntil && millis() <= s.senseRfidUntil) {
-    s.senseRfidUntil = 0;
+  if (s.senseRfid && millis() - s.senseRfidAt <= SENSE_RFID_MS) {
+    s.senseRfid = false;
     reportEvent(s, "rfid", uid);
   }
 }
 
 /** IR과 같이 항상 읽는다. 칩을 리셋하거나 안테나를 끄지 않는다. */
 void handleReader(Slot& s) {
-  if (s.senseRfidUntil && millis() > s.senseRfidUntil) {
+  if (s.senseRfid && millis() - s.senseRfidAt > SENSE_RFID_MS) {
     Serial.print("[RFID] sense timeout slot "); Serial.println(s.id);
-    s.senseRfidUntil = 0;
+    s.senseRfid = false;
   }
   const uint8_t idx = s.id - 1;
   MFRC522& reader = rfidDev[idx];
   if (!readPresentCard(reader)) {
     if (rfidSeen[idx].length()) {
-      if (!rfidMissSince[idx]) rfidMissSince[idx] = millis();
-      if (millis() - rfidMissSince[idx] > RFID_MISS_MS) publishRfid(s, "");
+      if (!rfidMisses[idx]) rfidMissSince[idx] = millis();
+      if (rfidMisses[idx] < 255) rfidMisses[idx]++;
+      if (rfidMisses[idx] >= RFID_MISS_COUNT && millis() - rfidMissSince[idx] > RFID_MISS_MS) publishRfid(s, "");
     }
     return;
   }
   const String uid = uidToString(reader.uid);
   reader.PICC_HaltA();
   reader.PCD_StopCrypto1();
-  if (millis() - s.lastTagMs >= RFID_COOLDOWN_MS) s.lastTagMs = millis();
   publishRfid(s, uid);
 }
 
@@ -636,12 +829,9 @@ void testServo(Slot& s, bool opening, const String& cmdId) {
   if (opening) armMotorStart(s, "test_open");
   else announceServoStart(s, "test_close");
   const unsigned long t0 = millis();
-  if (opening) openDoor(s);
-  else closeDoor(s);
-  dropDetachedHttp();
+  const unsigned long sweep = opening ? openDoor(s) : closeDoor(s);
+  finishDetachedHttp();
   presenceDirty = true;
-  const unsigned long elapsed = millis() - t0;
-  const unsigned long sweep = elapsed;
   reportServo(s, opening ? "test_open" : "test_close", "done", sweep, t0);
 }
 
@@ -650,12 +840,10 @@ void executeCommand(Slot& s, bool isReturn, const String& cmdId) {
   const char* action = isReturn ? "open_return" : "open";
   armMotorStart(s, action);
   const unsigned long t0 = millis();
-  openDoor(s);
-  dropDetachedHttp();
+  const unsigned long sweep = openDoor(s);
   startWatch(s, isReturn);
+  finishDetachedHttp();  // 응답을 기다리는 동안에도 감시가 돌도록 감시를 먼저 시작한다
   presenceDirty = true;
-  const unsigned long elapsed = millis() - t0;
-  const unsigned long sweep = elapsed;
   reportServo(s, action, "done", sweep, t0);
 }
 
@@ -792,24 +980,28 @@ bool waitForNetworkReady() {
     return false;
   }
   if (netReadyOnce) return true;
+  // DNS가 안 되면 요청마다 20초씩 기다리게 된다. 실패 뒤에는 잠시 바로 false를 돌려준다.
+  if (dnsFailAt && millis() - dnsFailAt < WIFI_RETRY_MS) return false;
 
   IPAddress dnsIp;
   unsigned long start = millis();
   while (WiFi.hostByName("identitytoolkit.googleapis.com", dnsIp) != 1) {
     if (millis() - start > 20000) {
       Serial.println("[NET] DNS fail — 인터넷/방화벽 확인");
+      dnsFailAt = millis();
       return false;
     }
-    delay(500);
+    waitServiced(500);
   }
+  dnsFailAt = 0;
   Serial.print("[NET] DNS OK "); Serial.println(dnsIp);
 
   start = millis();
   while (millis() - start < 8000) {
     if (nowEpochSec()) { Serial.println("[NET] NTP OK"); break; }
-    delay(500);
+    waitServiced(500);
   }
-  if (!clockEpochSec) Serial.println("[NET] NTP 미동기(경고) — HTTP Date 로 시계 보정");
+  if (!clockSet) Serial.println("[NET] NTP 미동기(경고) — HTTP Date 로 시계 보정");
   netReadyOnce = true;
   return true;
 }
@@ -887,16 +1079,13 @@ void rgbService(unsigned long ms) {
   }
 }
 
-void ensureWifi() {
-  if (!ENABLE_WIFI) return;
-  if (!wifiConfigured()) {
-    static bool warned = false;
-    if (!warned) { warned = true; Serial.println("[WIFI] SSID 미설정 — 유선(bridge)만 사용 가능"); }
-    return;
-  }
-  if (!rgbBootActive && WiFi.status() == WL_CONNECTED) return;
-  if (!rgbBootActive && millis() - lastWifiTryMs < WIFI_RETRY_MS) return;
+void printWifiOk() {
+  Serial.print("[WIFI] OK "); Serial.print(WiFi.localIP());
+  Serial.print(" fw="); Serial.println(WiFi.firmwareVersion());
+}
 
+/** 부팅 때만 무지개를 켜 둔 채 연결을 끝까지 기다린다. */
+void connectWifiAtBoot() {
   if (WiFi.status() != WL_CONNECTED) {
     lastWifiTryMs = millis();
     Serial.print("[WIFI] connect "); Serial.println(WIFI_SSID);
@@ -908,7 +1097,7 @@ void ensureWifi() {
     rgbPins();
     unsigned long start = millis();
     unsigned long lastDot = start;
-    while (WiFi.status() != WL_CONNECTED && millis() - start < 12000) {
+    while (WiFi.status() != WL_CONNECTED && millis() - start < WIFI_JOIN_MS) {
       rgbService(40);
       if (millis() - lastDot >= 300) {
         lastDot = millis();
@@ -916,21 +1105,59 @@ void ensureWifi() {
       }
     }
     Serial.println();
-  } else if (rgbBootActive) {
+  } else {
     Serial.println("[WIFI] already connected — boot rainbow");
   }
-  if (rgbBootActive) {
-    unsigned long elapsed = millis() - rgbBootStart;
-    if (elapsed < 12000) rgbService(12000 - elapsed);
-    rgbEnd();
-  }
+  unsigned long elapsed = millis() - rgbBootStart;
+  if (elapsed < 12000) rgbService(12000 - elapsed);
+  rgbEnd();
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("[WIFI] fail — 2.4GHz / SSID·비번 확인");
     return;
   }
-  Serial.print("[WIFI] OK "); Serial.print(WiFi.localIP());
-  Serial.print(" fw="); Serial.println(WiFi.firmwareVersion());
+  printWifiOk();
   waitForNetworkReady();
+}
+
+/**
+ * 부팅 뒤 재연결은 시작만 하고 돌아간다. 결과는 다음 호출에서 본다.
+ * 연결을 기다리며 막혀 있으면 그동안 문 감시, 닫힌 문 유지, IR, RFID가 모두 멈춘다.
+ */
+void ensureWifi() {
+  if (!ENABLE_WIFI) return;
+  if (!wifiConfigured()) {
+    static bool warned = false;
+    if (!warned) { warned = true; Serial.println("[WIFI] SSID 미설정 — 유선(bridge)만 사용 가능"); }
+    return;
+  }
+  if (rgbBootActive) { connectWifiAtBoot(); return; }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    if (wifiJoining || wifiLost) {  // 실패한 시도 뒤 모뎀이 스스로 붙은 경우도 알린다
+      wifiJoining = false;
+      wifiLost = false;
+      printWifiOk();
+    }
+    return;
+  }
+  wifiLost = true;
+  if (wifiJoining) {
+    if (millis() - wifiJoinAt < WIFI_JOIN_MS) return;
+    wifiJoining = false;
+    lastWifiTryMs = millis();
+    Serial.println("[WIFI] fail — 2.4GHz / SSID·비번 확인");
+    return;
+  }
+  if (millis() - lastWifiTryMs < WIFI_RETRY_MS) return;
+
+  lastWifiTryMs = millis();
+  Serial.print("[WIFI] connect "); Serial.println(WIFI_SSID);
+  netReadyOnce = false;
+  WiFi.disconnect();
+  WiFi.setTimeout(0);  // begin()이 접속 명령만 보내고 바로 돌아온다
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  wifiJoining = true;
+  wifiJoinAt = millis();
 }
 
 char sslHost[40] = "";
@@ -965,18 +1192,21 @@ void handleReader(Slot& s);
 
 static uint8_t httpsDepth = 0;
 bool httpDetach = false;
+const unsigned long DETACHED_READ_MS = 500;  // 응답은 보통 문이 움직이는 1.4초 안에 이미 와 있다
 
-void dropDetachedHttp() {
+bool readHttpResponse(String& responseOut, unsigned long limitMs);
+
+/**
+ * 문 시작 알림의 응답을 마저 읽고 연결을 다음 요청에 그대로 쓴다.
+ * 끊으면 다음 요청이 TLS를 다시 해야 하고, 그동안(약 1.2초) 모뎀에 막혀 닫힌 문 유지와 센서가 멈춘다.
+ */
+void finishDetachedHttp() {
   if (!httpDetach) return;
-  while (ssl.available()) ssl.read();
-  sslDrop();
   httpDetach = false;
-  httpsDepth = 0;
-}
-
-void sipDetachedHttp() {
-  if (!httpDetach) return;
-  while (ssl.available()) ssl.read();
+  httpsDepth++;
+  String resp;
+  readHttpResponse(resp, DETACHED_READ_MS);
+  httpsDepth--;
 }
 
 /** HTTPS를 기다리는 빈 시간에 센서를 읽는다. 응답 바이트가 오면 바로 받는다. */
@@ -994,12 +1224,24 @@ void serviceSensorsIfIdle() {
 void pauseNet() {
   serviceClosedServos();
   serviceSensorsIfIdle();
+  for (Slot& s : slots) updateWatch(s, false);
   if (!ssl.available()) delay(1);
 }
 
-bool readBodyBytes(String& out, long remain, unsigned long deadline) {
+/** 네트워크를 기다리는 동안에도 닫힌 문 유지, IR/RFID, 문 감시 상태를 계속 돌린다. */
+void waitServiced(unsigned long ms) {
+  const unsigned long start = millis();
+  while (millis() - start < ms) pauseNet();
+}
+
+/** millis()가 49.7일마다 0으로 돌아가도 맞도록 마감 시각 대신 경과 시간으로 잰다. */
+bool timeLeft(unsigned long since, unsigned long ms) {
+  return millis() - since < ms;
+}
+
+bool readBodyBytes(String& out, long remain, unsigned long since, unsigned long limitMs) {
   char tmp[161];
-  while (remain > 0 && millis() < deadline && (int)out.length() < HTTP_BODY_MAX) {
+  while (remain > 0 && timeLeft(since, limitMs) && (int)out.length() < HTTP_BODY_MAX) {
     if (!ssl.available()) {
       if (!ssl.connected()) break;
       pauseNet();
@@ -1028,46 +1270,60 @@ bool httpsRequest(const char* host, const char* method, const String& path,
                   const String& body, const String& bearer, String& responseOut,
                   int timeoutMs = 20000) {
   responseOut = "";
-  dropDetachedHttp();
   if (httpsDepth) return false;
+  finishDetachedHttp();
   httpsDepth++;
   const bool okReq = httpsRequestInner(host, method, path, body, bearer, responseOut, timeoutMs);
-  if (httpsDepth) httpsDepth--;
+  httpsDepth--;
   return okReq;
 }
 
 bool httpsRequestInner(const char* host, const char* method, const String& path,
                                const String& body, const String& bearer, String& responseOut,
                                int timeoutMs) {
+  lastHttpStatus = 0;  // 연결 전에 실패하면 이전 요청의 401이 남아 재로그인을 부르지 않게
   if (!waitForNetworkReady() || !sslEnsure(host)) return false;
 
-  ssl.print(method); ssl.print(" "); ssl.print(path); ssl.println(" HTTP/1.1");
-  ssl.print("Host: "); ssl.println(host);
-  ssl.println("Connection: keep-alive");
-  ssl.println("Accept: application/json");
-  ssl.println("Accept-Encoding: identity");
-  ssl.println("User-Agent: UmbrellaLocker/2.0");
-  if (bearer.length()) { ssl.print("Authorization: Bearer "); ssl.println(bearer); }
+  // print 한 번이 모뎀 AT 명령 하나(TLS 레코드 하나)다. 줄마다 보내지 않고 요청 전체를 한 번에 보낸다.
+  String req;
+  req.reserve(220 + path.length() + bearer.length() + body.length());
+  req += method; req += ' '; req += path; req += " HTTP/1.1\r\n";
+  req += "Host: "; req += host; req += "\r\n";
+  req += "Connection: keep-alive\r\n";
+  req += "Accept: application/json\r\n";
+  req += "Accept-Encoding: identity\r\n";
+  req += "User-Agent: UmbrellaLocker/2.0\r\n";
+  if (bearer.length()) { req += "Authorization: Bearer "; req += bearer; req += "\r\n"; }
   if (body.length()) {
-    ssl.println("Content-Type: application/json");
-    ssl.print("Content-Length: "); ssl.println(body.length());
-    ssl.println();
-    ssl.print(body);
+    req += "Content-Type: application/json\r\n";
+    req += "Content-Length: "; req += String(body.length()); req += "\r\n\r\n";
+    req += body;
   } else {
-    ssl.println();
+    req += "\r\n";
   }
+  ssl.print(req);
   ssl.flush();
+  return readHttpResponse(responseOut, (unsigned long)timeoutMs);
+}
 
-  const unsigned long deadline = millis() + (unsigned long)timeoutMs;
-  while (!ssl.available() && millis() < deadline) pauseNet();
+/** 응답 하나를 끝까지 읽는다. 끝까지 못 읽었거나 서버가 닫으면 연결을 버린다. */
+bool readHttpResponse(String& responseOut, unsigned long limitMs) {
+  const unsigned long since = millis();
+  while (!ssl.available() && timeLeft(since, limitMs)) pauseNet();
   if (!ssl.available()) {
     Serial.println("[HTTPS] no response");
     sslDrop();
     return false;
   }
 
-  String statusLine = ssl.readStringUntil('\n');
-  statusLine.trim();
+  // 앞 응답이 남긴 빈 줄이 있으면 건너뛴다. 빈 줄을 상태 줄로 읽으면 상태가 0이 된다.
+  String statusLine;
+  for (uint8_t i = 0; i < 3; i++) {
+    statusLine = ssl.readStringUntil('\n');
+    statusLine.trim();
+    if (statusLine.length() || !timeLeft(since, limitMs)) break;
+    while (!ssl.available() && timeLeft(since, limitMs)) pauseNet();
+  }
   lastHttpStatus = 0;
   const int sp = statusLine.indexOf(' ');
   if (sp >= 0) lastHttpStatus = statusLine.substring(sp + 1).toInt();
@@ -1076,7 +1332,7 @@ bool httpsRequestInner(const char* host, const char* method, const String& path,
   bool chunked = false;
   bool respClose = false;
   long contentLength = -1;
-  while (millis() < deadline) {
+  while (timeLeft(since, limitMs)) {
     if (!ssl.available()) {
       if (!ssl.connected()) break;
       pauseNet();
@@ -1090,32 +1346,37 @@ bool httpsRequestInner(const char* host, const char* method, const String& path,
     if (low.startsWith("transfer-encoding:") && low.indexOf("chunked") >= 0) chunked = true;
     else if (low.startsWith("content-length:")) contentLength = low.substring(15).toInt();
     else if (low.startsWith("connection:") && low.indexOf("close") >= 0) respClose = true;
-    else if (low.startsWith("date:")) {
-      unsigned long t = parseHttpDate(line.substring(5));
-      if (t > 1700000000UL) setClock(t);
-    }
+    else if (low.startsWith("date:")) noteClockSec(parseHttpDate(line.substring(5)));
   }
 
   bool drained = true;
   if (chunked) {
-    while (millis() < deadline && (int)responseOut.length() < HTTP_BODY_MAX) {
+    while (timeLeft(since, limitMs) && (int)responseOut.length() < HTTP_BODY_MAX) {
       String sizeLine = ssl.readStringUntil('\n');
       sizeLine.trim();
       if (!sizeLine.length()) {
-        if (millis() >= deadline) { drained = false; break; }
+        if (!timeLeft(since, limitMs)) { drained = false; break; }
         pauseNet();
         continue;
       }
       long n = strtol(sizeLine.c_str(), nullptr, 16);
-      if (n <= 0) break;
-      if (!readBodyBytes(responseOut, n, deadline)) { drained = false; break; }
+      if (n <= 0) {
+        // 마지막 청크 "0" 뒤의 트레일러와 빈 줄까지 읽는다. 남기면 keep-alive 다음 응답이 밀린다.
+        while (timeLeft(since, limitMs)) {
+          String trailer = ssl.readStringUntil('\n');
+          trailer.trim();
+          if (!trailer.length()) break;
+        }
+        break;
+      }
+      if (!readBodyBytes(responseOut, n, since, limitMs)) { drained = false; break; }
       ssl.readStringUntil('\n');
     }
-    if (millis() >= deadline) drained = false;
+    if (!timeLeft(since, limitMs)) drained = false;
   } else if (contentLength > 0) {
-    if (contentLength > HTTP_BODY_MAX || !readBodyBytes(responseOut, contentLength, deadline)) drained = false;
+    if (contentLength > HTTP_BODY_MAX || !readBodyBytes(responseOut, contentLength, since, limitMs)) drained = false;
   } else {
-    while (millis() < deadline) {
+    while (timeLeft(since, limitMs)) {
       while (ssl.available()) {
         int b = ssl.read();
         if (b < 0) break;
@@ -1190,13 +1451,15 @@ bool firestoreWrite(const char* method, const String& path, const String& body) 
   return httpsRequest("firestore.googleapis.com", method, path, body, idToken, resp);
 }
 
-/** 문 시작 알림만 실어 보내고 응답은 기다리지 않는다. 모터가 HTTPS에 막히지 않게. */
+/** 문 시작 알림만 보내고 응답은 기다리지 않는다. 응답은 문이 다 움직인 뒤 finishDetachedHttp가 읽는다. */
 void postServoStartAsync(Slot& s, const char* action) {
   if (isWired() || !ENABLE_WIFI) {
     if (isWired()) announceServoStart(s, action);
     return;
   }
-  dropDetachedHttp();
+  finishDetachedHttp();
+  // 문이 막 움직이기 시작한 순간이다. DNS/NTP를 처음부터 기다려야 하면(최대 28초) 알림을 건너뛴다.
+  if (!netReadyOnce) return;
   if (!firebaseLogin() || !waitForNetworkReady() || !sslEnsure("firestore.googleapis.com")) return;
   const String created = epochMsString();
   String body = String("{\"fields\":{") +
@@ -1213,17 +1476,19 @@ void postServoStartAsync(Slot& s, const char* action) {
                 (s.cmd.length() ? "\"cmd\":{\"stringValue\":\"" + s.cmd + "\"}," : String("")) +
                 "\"created_at\":{\"integerValue\":\"" + created + "\"}}}";
   const String path = firestorePath("/device_events");
+  String req;
+  req.reserve(260 + path.length() + idToken.length() + body.length());
+  req += "POST "; req += path; req += " HTTP/1.1\r\n";
+  req += "Host: firestore.googleapis.com\r\n";
+  req += "Connection: keep-alive\r\n";
+  req += "Accept: application/json\r\n";
+  req += "Accept-Encoding: identity\r\n";
+  req += "Content-Type: application/json\r\n";
+  req += "Authorization: Bearer "; req += idToken; req += "\r\n";
+  req += "Content-Length: "; req += String(body.length()); req += "\r\n\r\n";
+  req += body;
   httpsDepth++;
-  ssl.print("POST "); ssl.print(path); ssl.println(" HTTP/1.1");
-  ssl.println("Host: firestore.googleapis.com");
-  ssl.println("Connection: close");
-  ssl.println("Accept: application/json");
-  ssl.println("Accept-Encoding: identity");
-  ssl.println("Content-Type: application/json");
-  ssl.print("Authorization: Bearer "); ssl.println(idToken);
-  ssl.print("Content-Length: "); ssl.println(body.length());
-  ssl.println();
-  ssl.print(body);
+  ssl.print(req);
   ssl.flush();
   httpDetach = true;
   httpsDepth--;
@@ -1238,7 +1503,7 @@ bool markCommandDone(const String& docId) {
   return ok;
 }
 
-void reportEventFirebase(const Slot& s, const char* kind, const String& extra,
+void reportEventFirebase(uint8_t slotNo, const char* cmd, const char* kind, const String& extra,
                          const char* phase, unsigned long moveMs, unsigned long sinceStart) {
   // 각 값은 반드시 닫는다. "present":{"booleanValue":true,"source":{...}} 처럼
   // 다음 키를 값 안에 넣으면 Firestore 400 (Unknown name "source") 이 난다.
@@ -1259,10 +1524,10 @@ void reportEventFirebase(const Slot& s, const char* kind, const String& extra,
   const String created = epochMsString();
   String body = String("{\"fields\":{") +
                 "\"station\":{\"stringValue\":\"" + STATION_CODE + "\"}," +
-                "\"slot\":{\"integerValue\":\"" + String(s.id) + "\"}," +
+                "\"slot\":{\"integerValue\":\"" + String(slotNo) + "\"}," +
                 "\"kind\":{\"stringValue\":\"" + kind + "\"}," +
                 "\"payload\":{\"mapValue\":{\"fields\":{" + payload + "}}}," +
-                (s.cmd.length() ? "\"cmd\":{\"stringValue\":\"" + s.cmd + "\"}," : String("")) +
+                (cmd[0] ? "\"cmd\":{\"stringValue\":\"" + String(cmd) + "\"}," : String("")) +
                 "\"created_at\":{\"integerValue\":\"" + created + "\"}}}";
   firestoreWrite("POST", firestorePath("/device_events"), body);
 
@@ -1271,13 +1536,13 @@ void reportEventFirebase(const Slot& s, const char* kind, const String& extra,
     uid.replace(":", "");
     String ubody = String("{\"fields\":{\"tag_uid\":{\"stringValue\":\"") + uid + "\"}," +
                    "\"updated_at\":{\"integerValue\":\"" + created + "\"}}}";
-    firestoreWrite("PATCH", firestorePath(String("/umbrellas/") + STATION_CODE + "-" + String(s.id) +
+    firestoreWrite("PATCH", firestorePath(String("/umbrellas/") + STATION_CODE + "-" + String(slotNo) +
                    "?updateMask.fieldPaths=tag_uid&updateMask.fieldPaths=updated_at"), ubody);
   }
 }
 
 // 네트워크 전송은 센서 루프 사이로 미룬다. 한 번에 하나만 보내 문을 연 직후 IR이 멈추지 않게 한다.
-const uint8_t NETQ = 4;
+const uint8_t NETQ = 8;
 String doneQ[NETQ];
 uint8_t doneHead = 0, doneLen = 0;
 unsigned long doneRetryAfter = 0;
@@ -1301,9 +1566,10 @@ void clipCopy(char* dst, size_t n, const char* src) {
 }
 
 void enqueueEvent(const Slot& s, const char* kind, const String& extra) {
+  // 센서 처리는 다른 HTTPS 응답을 기다리는 중에도 불린다. 여기서 바로 보내지 않고 가장 오래된 것을 버린다.
   if (evLen >= NETQ) {
-    reportEventFirebase(s, kind, extra, nullptr, 0, 0);
-    return;
+    evHead = (evHead + 1) % NETQ;
+    evLen--;
   }
   EvItem& e = evQ[(evHead + evLen) % NETQ];
   e.slot = s.id;
@@ -1349,8 +1615,16 @@ void reportServo(const Slot& s, const char* action, const char* phase, unsigned 
   Serial.println();
 }
 
+bool doneQueued(const String& id) {
+  for (uint8_t i = 0; i < doneLen; i++) {
+    if (doneQ[(doneHead + i) % NETQ] == id) return true;
+  }
+  return false;
+}
+
 bool enqueueDone(const String& id) {
   if (!id.length()) return false;
+  if (doneQueued(id)) return true;
   if (doneLen >= NETQ) return markCommandDone(id);
   doneQ[(doneHead + doneLen) % NETQ] = id;
   doneLen++;
@@ -1358,21 +1632,18 @@ bool enqueueDone(const String& id) {
 }
 
 bool flushOneNet() {
+  const bool doneDue = doneLen && !(doneRetryAfter && millis() - doneRetryAfter < 800);
+  if (!evLen && !doneDue) return false;
+  // 끊긴 동안 보내면 이벤트는 실패한 채 버려진다. 다시 붙을 때까지 줄에 둔다.
+  if (WiFi.status() != WL_CONNECTED) return false;
   if (evLen) {
     EvItem e = evQ[evHead];
     evHead = (evHead + 1) % NETQ;
     evLen--;
-    Slot* s = slotByNo(e.slot);
-    if (!s) return true;
-    String saved = s->cmd;
-    s->cmd = e.cmd;
     const unsigned long since = e.startMs ? (millis() - e.startMs) : 0;
-    reportEventFirebase(*s, e.kind, String(e.extra), e.phase[0] ? e.phase : nullptr, e.moveMs, since);
-    s->cmd = saved;
+    reportEventFirebase(e.slot, e.cmd, e.kind, String(e.extra), e.phase[0] ? e.phase : nullptr, e.moveMs, since);
     return true;
   }
-  if (!doneLen) return false;
-  if (doneRetryAfter && millis() - doneRetryAfter < 800) return false;
   if (!markCommandDone(doneQ[doneHead])) {
     doneRetryAfter = millis();
     return true;
@@ -1388,11 +1659,9 @@ bool reportPresence() {
   if (WiFi.status() != WL_CONNECTED) return false;
   if (!firebaseLogin()) return false;
   IPAddress ip = WiFi.localIP();
+  // IR 엣지 기록(lastIr)은 pollIrEdges만 바꾼다. 여기서 덮으면 그 사이 변화가 로그에서 사라진다.
   const bool ir1 = irPresent(slots[0]);
   const bool ir2 = irPresent(slots[1]);
-  lastIr1 = ir1;
-  lastIr2 = ir2;
-  irEdgeInit = true;
   String body = String("{\"fields\":{") +
                 "\"code\":{\"stringValue\":\"" + STATION_CODE + "\"}," +
                 "\"last_seen\":{\"integerValue\":\"" + epochMsString() + "\"}," +
@@ -1456,7 +1725,8 @@ void reportSenseIr(Slot& s) {
 }
 
 void startSenseRfid(Slot& s) {
-  s.senseRfidUntil = millis() + 15000UL;
+  s.senseRfid = true;
+  s.senseRfidAt = millis();
   Serial.print("[RFID] sense window 15s slot "); Serial.println(s.id);
 }
 
@@ -1465,6 +1735,8 @@ bool handleOneCommand(const String& resp, int docPos, int docEnd) {
   String fullName = jsonString(resp, "name", docPos);
   const String docId = fullName.substring(fullName.lastIndexOf('/') + 1);
   if (!docId.length()) return false;
+  // done을 쓰기 전까지 같은 명령이 폴링에 계속 나온다. 처리는 끝났으니 다시 보지 않는다.
+  if (doneQueued(docId)) return false;
   const int slotNo = fieldValue(resp, "slot", "integerValue", docPos, docEnd).toInt();
   const String action = fieldValue(resp, "action", "stringValue", docPos, docEnd);
   const bool isReturn = action == "open_return";
@@ -1536,14 +1808,14 @@ bool handleOneCommand(const String& resp, int docPos, int docEnd) {
 /** station==STATION_CODE && done==0 — presence HTTPS 없이 명령만 (서보 지연 제거) */
 void pollCommands() {
   ensureWifi();
-  if (WiFi.status() != WL_CONNECTED) { Serial.println("[POLL] WiFi 끊김"); return; }
-  if (!firebaseLogin()) { Serial.println("[POLL] Auth 실패"); return; }
+  if (WiFi.status() != WL_CONNECTED) { logThrottled("[POLL] WiFi 끊김", lastPollFailLogMs); return; }
+  if (!firebaseLogin()) { logThrottled("[POLL] Auth 실패", lastPollFailLogMs); return; }
 
   String body = String("{\"structuredQuery\":{\"from\":[{\"collectionId\":\"commands\"}],") +
                 "\"where\":{\"compositeFilter\":{\"op\":\"AND\",\"filters\":[" +
                 "{\"fieldFilter\":{\"field\":{\"fieldPath\":\"station\"},\"op\":\"EQUAL\",\"value\":{\"stringValue\":\"" + STATION_CODE + "\"}}}," +
                 "{\"fieldFilter\":{\"field\":{\"fieldPath\":\"done\"},\"op\":\"EQUAL\",\"value\":{\"integerValue\":\"0\"}}}]}}," +
-                "\"orderBy\":[{\"field\":{\"fieldPath\":\"created_at\"},\"direction\":\"ASCENDING\"}],\"limit\":1}}";
+                "\"orderBy\":[{\"field\":{\"fieldPath\":\"created_at\"},\"direction\":\"ASCENDING\"}],\"limit\":3}}";
   String resp;
   const String path = firestorePath(":runQuery");
   if (!httpsRequest("firestore.googleapis.com", "POST", path, body, idToken, resp, 3000)) {
@@ -1552,7 +1824,7 @@ void pollCommands() {
     if (!httpsRequest("firestore.googleapis.com", "POST", path, body, idToken, resp, 3000)) return;
   }
   // 응답을 끝까지 읽었으면 연결을 유지한다. 매번 TLS를 다시 하면 문 명령이 늦어진다.
-  // 오래된 sense/stale 이 앞에 있어도 같은 응답에서 연속 처리 → open이 막히지 않음
+  // 3건까지 받는다. 앞 명령이 아직 done 전이거나 오래된 sense/stale 이어도 같은 응답에서 다음 명령을 처리한다.
   int searchFrom = 0;
   for (int n = 0; n < 5; n++) {
     const int docPos = resp.indexOf("\"document\"", searchFrom);
@@ -1570,7 +1842,7 @@ void setup() {
   Serial.begin(9600);
   while (!Serial && (unsigned long)(millis() - rgbBootStart) < 3000) rgbService(20);
   rgbService(200);
-  Serial.println("[BOOT] UmbrellaLocker v33 — hold closed");
+  Serial.println("[BOOT] UmbrellaLocker v35 — clock");
 
   for (int i = 0; i < 2; i++) {
     pinMode(IR_PINS[i], INPUT);
@@ -1581,7 +1853,7 @@ void setup() {
     }
     slots[i].id = i + 1;
   }
-  initAllReaders(true);
+  initAllReaders();
 
   if (ENABLE_WIFI && wifiConfigured()) {
     ensureWifi();
@@ -1600,24 +1872,31 @@ void loop() {
   pollSerial();
   updateLinkMode();
   for (Slot& s : slots) {
-    updateWatch(s);
+    updateWatch(s, true);
     handleReader(s);
+    serviceClosedServos();  // 리더 한 번(최대 ~30ms)마다 닫힌 문 유지 펄스
   }
+  serviceReaders();
   pollIrEdges();
   if (!isWired() && millis() - lastPollMs >= 20) {
     pollCommands();
     lastPollMs = millis();
+    serviceDoors();  // 폴링 HTTPS 동안 닫을 때가 된 문은 바로 닫는다
   }
   if (isWired()) return;
 
+  pollIrEdges();  // 하트비트에 실을 IR 변화를 먼저 엣지로 기록한다
   const bool heartbeatLate = millis() - lastPresenceMs >= 6000;
-  if ((presenceDirty || heartbeatLate) && millis() - lastPresenceMs >= 1500) {
+  if ((presenceDirty || heartbeatLate) && millis() - lastPresenceMs >= 1500 &&
+      millis() - lastPresenceTryMs >= 1500) {
+    lastPresenceTryMs = millis();
     const bool retrySensor = presenceDirty;
     presenceDirty = false;
     if (!reportPresence()) {
       if (retrySensor) presenceDirty = true;
-      Serial.println("[HB] fail");
+      logThrottled("[HB] fail", lastHbFailLogMs);
     }
+    serviceDoors();
   }
   flushOneNet();
 }

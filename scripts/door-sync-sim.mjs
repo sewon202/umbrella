@@ -164,6 +164,25 @@ const liveStart = liveSync.observe({
 }, { recvAt: 1_700_000_005_300, offset: 0, rtt: 200, role: "lead", commandId: "cmd" });
 assert(Math.abs(liveStart.startAt - 1_700_000_005_000) < 1, `방금 찍힌 시작은 모터 시각이어야 한다. start=${liveStart && liveStart.startAt}`);
 
+// 보드 시계가 내부 발진기로 30분 돌아도 시뮬레이션상 앞섬은 0.35초, 뒤처짐은 0.3초 안이다.
+// 그 범위에서는 화면 문을 모터 시각에 맞추고, 0.5초보다 앞서면 도착 시각에 재생한다.
+function motorStart(createdAt, recvAt) {
+  const sync = createDoorSync(memory());
+  return sync.observe({
+    id: `clk-${createdAt}`,
+    kind: "servo",
+    created_at: createdAt,
+    cmd: "cmd",
+    payload: { action: "open", phase: "start", move_ms: 1440, since_start_ms: 0, cmd: "cmd", align: "motor" },
+  }, { recvAt, offset: 0, rtt: 200, role: "lead", commandId: "cmd" });
+}
+const behind = motorStart(1_700_000_000_000, 1_700_000_000_300);
+assert(Math.abs(behind.startAt - 1_700_000_000_000) < 1, `0.3초 늦은 기기 시각은 그대로 쓴다. start=${behind && behind.startAt}`);
+const aheadOk = motorStart(1_700_000_000_350, 1_700_000_000_000);
+assert(Math.abs(aheadOk.startAt - 1_700_000_000_000) < 1, `0.35초 앞선 시각으로 미리 열면 안 된다. start=${aheadOk && aheadOk.startAt}`);
+const aheadFar = motorStart(1_700_000_000_800, 1_700_000_000_000);
+assert(Math.abs(aheadFar.startAt - 1_700_000_000_000) < 1, `0.5초보다 앞선 시각은 버리고 도착 시각에 연다. start=${aheadFar && aheadFar.startAt}`);
+
 console.log("door-sync ok", {
   firstMs: Math.round(errors[0]),
   eighthMs: Math.round(errors[7]),
