@@ -189,6 +189,33 @@ function clientIp(req) {
   return forwarded || req.ip || "";
 }
 
+function stripCardSecrets(card) {
+  if (!card || typeof card !== "object") return null;
+  const next = { ...card };
+  delete next.cvc;
+  delete next.pw2;
+  return next;
+}
+
+function loginProfile(uid, studentId, snap) {
+  const data = snap && snap.exists ? snap.data() : {};
+  const methods = Array.isArray(data.paymentMethods)
+    ? data.paymentMethods.map(stripCardSecrets).filter(Boolean)
+    : [];
+  return {
+    studentId: data.studentId || studentId,
+    name: data.name || "학생",
+    uid,
+    activeRental: data.activeRental || null,
+    unpaidFee: data.unpaidFee || null,
+    lmsVerified: data.lmsVerified === true,
+    lmsVerifiedAt: data.lmsVerifiedAt || null,
+    paymentMethods: methods,
+    defaultPaymentId: data.defaultPaymentId || "",
+    paymentMethod: stripCardSecrets(data.paymentMethod),
+  };
+}
+
 exports.loginGuard = onRequest(
   {
     region: "asia-northeast3",
@@ -301,14 +328,16 @@ exports.loginGuard = onRequest(
       res.status(401).json(body);
       return;
     }
-    await ref.delete().catch(() => {});
-    let customToken = "";
-    try {
-      customToken = await getAuth().createCustomToken(uid);
-    } catch (err) {
-      console.error("loginGuard token", err && err.code ? err.code : "error");
-    }
-    res.json({ ok: true, customToken });
+    const studentRef = db.doc(`students/${uid}`);
+    const [customToken, studentSnap] = await Promise.all([
+      getAuth().createCustomToken(uid).catch((err) => {
+        console.error("loginGuard token", err && err.code ? err.code : "error");
+        return "";
+      }),
+      studentRef.get(),
+    ]);
+    ref.delete().catch(() => {});
+    res.json({ ok: true, customToken, profile: loginProfile(uid, studentId, studentSnap) });
   }
 );
 

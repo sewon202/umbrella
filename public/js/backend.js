@@ -603,6 +603,8 @@ function createFirebaseBackend() {
         ? await signInWithCustomToken(auth, data.customToken)
         : await signInWithEmailAndPassword(auth, studentEmail(studentId), password);
       localStorage.setItem(FB_SESSION_KEY, JSON.stringify({ exp: Date.now() + SESSION_MS }));
+      // 가드가 학생 문서를 같이 주면 홈으로 가기 전에 Firestore를 한 번 더 읽지 않는다.
+      if (data.profile && data.profile.uid) return data.profile;
       return userFromAuth(cred.user);
     },
 

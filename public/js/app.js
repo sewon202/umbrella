@@ -29,7 +29,7 @@ import {
   paymentMethodLabel,
   CARD_ISSUERS,
   STATIONS,
-} from "/js/backend.js?v=128";
+} from "/js/backend.js?v=129";
 import { startQrScan, stopQrScan, setTorch, getTorchOn, fitQrVideoCover } from "/js/qr-scan.js?v=59";
 import { createDoorSync } from "/js/door-sync.js?v=10";
 import {
@@ -882,17 +882,22 @@ function turnstileSiteKey() {
   return (window.UMBRELLA && window.UMBRELLA.turnstileSiteKey) || "";
 }
 
+let turnstileScriptPromise = null;
+
 function waitForTurnstile() {
-  return new Promise((resolve) => {
-    if (window.turnstile) { resolve(); return; }
-    const started = Date.now();
-    const timer = setInterval(() => {
-      if (window.turnstile || Date.now() - started > 8000) {
-        clearInterval(timer);
-        resolve();
-      }
-    }, 50);
-  });
+  if (window.turnstile) return Promise.resolve();
+  if (!turnstileScriptPromise) {
+    turnstileScriptPromise = new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.onload = () => resolve();
+      script.onerror = () => resolve();
+      document.head.appendChild(script);
+      setTimeout(resolve, 8000);
+    });
+  }
+  return turnstileScriptPromise;
 }
 
 function renderTurnstile() {
@@ -909,7 +914,7 @@ function renderTurnstile() {
     sitekey: turnstileSiteKey(),
     theme: "light",
     language: "ko",
-    appearance: "always",
+    appearance: "interaction-only",
     callback: (token) => {
       if (gen !== turnstileGen) return;
       turnstileToken = token;
@@ -939,21 +944,51 @@ async function mountTurnstile() {
 
 let loginSpinTimer = 0;
 
+function setLoginSpinText(text) {
+  const label = document.querySelector("#loginLoading .login-spin-text");
+  if (label) label.textContent = text;
+}
+
 function armLoginSpinner() {
   clearTimeout(loginSpinTimer);
+  loginSpinTimer = 0;
   const el = $("loginLoading");
-  if (el) el.hidden = true;
-  loginSpinTimer = setTimeout(() => {
-    const box = $("loginLoading");
-    if (box) box.hidden = false;
-  }, 500);
+  if (!el) return;
+  el.classList.remove("login-spin-home", "login-spin-lift");
+  setLoginSpinText("로딩중...");
+  el.hidden = false;
+}
+
+function armEnterHome() {
+  clearTimeout(loginSpinTimer);
+  loginSpinTimer = 0;
+  const el = $("loginLoading");
+  if (!el) return;
+  el.classList.remove("login-spin-lift");
+  el.classList.add("login-spin-home");
+  setLoginSpinText("홈으로 들어가고 있어요");
+  el.hidden = false;
 }
 
 function clearLoginSpinner() {
   clearTimeout(loginSpinTimer);
   loginSpinTimer = 0;
   const el = $("loginLoading");
-  if (el) el.hidden = true;
+  if (!el) return;
+  el.hidden = true;
+  el.classList.remove("login-spin-home", "login-spin-lift");
+  setLoginSpinText("로딩중...");
+}
+
+function liftEnterHome() {
+  const el = $("loginLoading");
+  if (!el) return;
+  if (prefersReducedMotion()) {
+    clearLoginSpinner();
+    return;
+  }
+  el.classList.add("login-spin-lift");
+  loginSpinTimer = setTimeout(clearLoginSpinner, 360);
 }
 
 async function login() {
@@ -971,7 +1006,8 @@ async function login() {
   const challengeAlreadyRequired = turnstileNeeded;
   const button = $("loginBtn");
   button.disabled = true;
-  armLoginSpinner();
+  armEnterHome();
+  let enteredHome = false;
   try {
     const res = await apiLogin({
       studentId,
@@ -980,7 +1016,11 @@ async function login() {
     });
     turnstileNeeded = false;
     turnstileForChallenge = false;
-    renderTurnstile();
+    turnstileToken = "";
+    if (turnstileWidgetId != null && window.turnstile) {
+      window.turnstile.remove(turnstileWidgetId);
+      turnstileWidgetId = null;
+    }
     applyUser(res);
     $("pw").value = "";
     const fromHash = readStationFromHash();
@@ -988,18 +1028,20 @@ async function login() {
     if (authHash()) history.replaceState(null, "", location.pathname + location.search);
     syncUserChrome();
     tick();
-    clearLoginSpinner();
+    enteredHome = true;
+    liftEnterHome();
     show("v-home", { tab: "home" });
   } catch (e) {
     const firstChallenge = !!(e && e.challengeRequired && !turnstileNeeded);
     if (e && e.challengeRequired) turnstileNeeded = true;
-    // 세 번째 실패 응답에서 바로 다시 확인한다. 그 다음 실패도 확인할 때마다 다시 시작한다.
-    if (firstChallenge || (challengeAlreadyRequired && turnstileForChallenge)) renderTurnstile();
+    // 처음 막힐 때만 위젯을 띄운다. 그 다음 실패는 확인을 다시 시작한다.
+    if (firstChallenge) mountTurnstile();
+    else if (challengeAlreadyRequired && turnstileForChallenge) renderTurnstile();
     else if (turnstileToken) turnstileForChallenge = true;
     $("loginErr").textContent = friendlyError(e);
   } finally {
     button.disabled = false;
-    clearLoginSpinner();
+    if (!enteredHome) clearLoginSpinner();
   }
 }
 
@@ -1078,7 +1120,7 @@ function enterAuth(which, { instant = false } = {}) {
   if (root) root.classList.remove("login-reveal-run");
   const shown = show(id, { instant });
   playAuthReveal(id);
-  if (id === "v-login") mountTurnstile();
+  if (id === "v-login" && turnstileNeeded) mountTurnstile();
   return shown;
 }
 

@@ -793,7 +793,14 @@ void handleReader(Slot& s) {
   }
   const uint8_t idx = s.id - 1;
   MFRC522& reader = rfidDev[idx];
-  if (!readPresentCard(reader)) {
+  bool ok = readPresentCard(reader);
+  // 카드가 보이던 중에 읽기가 실패하면, 칩이 리셋된 것인지 먼저 본다.
+  // 600ms 건강 점검보다 놓침 타이머가 빨라서, 전압이 흔들리면 있는 카드를 지운다.
+  if (!ok && rfidSeen[idx].length()) {
+    checkReader(idx);
+    ok = readPresentCard(reader);
+  }
+  if (!ok) {
     if (rfidSeen[idx].length()) {
       if (!rfidMisses[idx]) rfidMissSince[idx] = millis();
       if (rfidMisses[idx] < 255) rfidMisses[idx]++;
@@ -1865,6 +1872,137 @@ void setup() {
   }
   Serial.print("[BOOT] ready station="); Serial.println(STATION_CODE);
 }
+
+#if defined(SENSOR_FUZZ)
+#include <stdio.h>
+extern "C" {
+struct SensorFuzzStats {
+  uint32_t polls, falseUid, missHeld, falseClear, stuck, irBad, recoverFail, contention;
+};
+void fuzzSetQuiet(int on);
+void fuzzSetCard(int slot, uint32_t uid);
+void fuzzSetIr(int slot, int present);
+void fuzzSetMiss(int slot, int thousandths);
+void fuzzGlitch(int slot);
+int fuzzContentionCount(int slot);
+void fuzzNearWrap();
+}
+static String fuzzUid(uint32_t uid) {
+  char b[16];
+  snprintf(b, sizeof b, "%02X:%02X:%02X:%02X",
+    (unsigned)((uid >> 24) & 255), (unsigned)((uid >> 16) & 255),
+    (unsigned)((uid >> 8) & 255), (unsigned)(uid & 255));
+  return String(b);
+}
+extern "C" void runSensorFuzz(uint32_t n) {
+  fuzzSetQuiet(1);
+  uint32_t falseUid = 0, missHeld = 0, falseClear = 0, stuck = 0, irBad = 0, recoverFail = 0;
+  bool held[2] = { false, false };
+  bool cardOnSlot[2] = { false, false };
+  uint32_t uidOn[2] = { 0, 0 };
+  int missOn[2] = { 0, 0 };
+  unsigned long goneAt[2] = { 0, 0 };
+  uint8_t gonePolls[2] = { 0, 0 };
+  bool sawWhileNoisy[2] = { false, false };
+  bool stucked[2] = { false, false };
+  auto applySlot = [&](int i, bool on, uint32_t uid, int miss) {
+    cardOnSlot[i] = on;
+    uidOn[i] = on ? uid : 0;
+    missOn[i] = miss;
+    fuzzSetMiss(i + 1, miss);
+    fuzzSetCard(i + 1, on ? uid : 0);
+    if (!on) {
+      if (!goneAt[i]) { goneAt[i] = millis(); gonePolls[i] = 0; }
+    } else {
+      goneAt[i] = 0;
+      gonePolls[i] = 0;
+    }
+  };
+  for (uint32_t i = 0; i < n; i++) {
+    const uint32_t trial = i / 1000u;
+    const uint32_t phase = i % 1000u;
+    const bool noisy = (trial % 7u) == 3u;
+    const bool glitch = (trial % 11u) == 5u && phase == 120u;
+    const bool wrap = (trial % 17u) == 2u && phase == 0u;
+    if (phase == 0u) {
+      stucked[0] = stucked[1] = false;
+      if (wrap) fuzzNearWrap();
+      const uint32_t u1 = 0xA1000000u | (trial & 0xFFFFu);
+      const uint32_t u2 = 0xB2000000u | ((trial * 17u) & 0xFFFFu);
+      applySlot(0, true, u1, noisy ? 100 : 0);
+      applySlot(1, true, u2, noisy ? 100 : 0);
+      sawWhileNoisy[0] = sawWhileNoisy[1] = false;
+      fuzzSetIr(1, false);
+      fuzzSetIr(2, false);
+    } else if (phase == 400u) {
+      applySlot(0, false, 0, 0);
+    } else if (phase == 700u) {
+      applySlot(1, false, 0, 0);
+    } else if (phase == 820u) {
+      fuzzSetIr(1, true);
+    } else if (phase == 860u) {
+      fuzzSetIr(1, false);
+      fuzzSetIr(2, true);
+    } else if (phase == 900u) {
+      fuzzSetIr(2, false);
+    } else if (phase == 940u) {
+      applySlot(1, true, 0xC3000000u | (trial & 0xFFFFu), 0);
+    }
+    serviceClosedServos();
+    for (Slot& s : slots) handleReader(s);
+    serviceClosedServos();
+    if ((i % 20u) == 0u) serviceReaders();
+    if (phase == 821u || phase == 861u || phase == 901u) {
+      delay(20);
+      pollIrEdges();
+      delay(20);
+      pollIrEdges();
+      if (lastIr1 != irPresent(slots[0]) || lastIr2 != irPresent(slots[1])) irBad++;
+    } else {
+      pollIrEdges();
+    }
+    delay(1);
+    for (int s = 0; s < 2; s++) {
+      const String& got = rfidSeen[s];
+      if (cardOnSlot[s] && missOn[s] == 0) {
+        if (got != fuzzUid(uidOn[s])) missHeld++;
+        else held[s] = true;
+      } else if (cardOnSlot[s]) {
+        if (got == fuzzUid(uidOn[s])) {
+          sawWhileNoisy[s] = true;
+          held[s] = true;
+        } else if (!got.length() && held[s]) falseClear++;
+      } else {
+        if (gonePolls[s] < 255) gonePolls[s]++;
+        if (!stucked[s] && got.length() && goneAt[s] && millis() - goneAt[s] > 3000UL) {
+          stuck++;
+          stucked[s] = true;
+        }
+        if (!got.length()) held[s] = false;
+      }
+    }
+    if (phase == 399u && noisy) {
+      if (!sawWhileNoisy[0] || !sawWhileNoisy[1]) missHeld++;
+    }
+    if (glitch) {
+      fuzzGlitch(1);
+      fuzzGlitch(2);
+      bool back = false;
+      for (int k = 0; k < 40 && !back; k++) {
+        serviceReaders();
+        for (Slot& s : slots) handleReader(s);
+        delay(20);
+        back = rfidSeen[0] == fuzzUid(uidOn[0]) && rfidSeen[1] == fuzzUid(uidOn[1]);
+      }
+      if (!back) recoverFail++;
+    }
+  }
+  const uint32_t cont = (uint32_t)(fuzzContentionCount(1) + fuzzContentionCount(2));
+  printf("== sensor fuzz polls=%u falseUid=%u missHeld=%u falseClear=%u stuck=%u irBad=%u recoverFail=%u contention=%u\n",
+         n, falseUid, missHeld, falseClear, stuck, irBad, recoverFail, cont);
+  fflush(stdout);
+}
+#endif
 
 void loop() {
   serviceClosedServos();
