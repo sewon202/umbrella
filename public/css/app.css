@@ -794,7 +794,11 @@ main.vt-busy > #v-pay-list.vt-to .vt-stagger {
 }
 main.vt-busy > #v-pay.vt-to[data-vt-run="1"] .vt-stagger,
 main.vt-busy > #v-pay-list.vt-to[data-vt-run="1"] .vt-stagger {
-  animation: vtPayIn 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* shorthand 를 쓰면 animation-delay 가 0으로 리셋되어 한꺼번에 나타난다 */
+  animation-name: vtPayIn;
+  animation-duration: 700ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
 }
 @keyframes vtPayIn {
   0% { opacity: 0; transform: translate3d(0, 10px, 0); }
