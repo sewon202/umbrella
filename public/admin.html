@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>관리 · Umbrella DB</title>
-<link rel="stylesheet" href="/css/admin.css?v=4">
+<link rel="stylesheet" href="/css/admin.css?v=8">
 </head>
 <body>
   <h1>우산 / 사용자 DB 관리</h1>
@@ -19,6 +19,7 @@
 
   <div class="card">
     <h2>우산 보관 상태</h2>
+    <p class="muted">거점마다 1~6칸이 있어요. A7482의 1·2번만 실제로 연결돼 보관중/대여중을 바꿀 수 있고, 나머지와 B3916·C8605는 준비중이에요.</p>
     <div id="umbBox">불러오는 중…</div>
   </div>
 
@@ -30,6 +31,13 @@
   <div class="card" id="historyCard" hidden>
     <h2 id="historyTitle">대여 기록</h2>
     <div id="historyBox">기록을 불러오는 중…</div>
+  </div>
+
+  <div class="card">
+    <h2>고장 신고</h2>
+    <p class="muted">앱에서 접수된 신고예요. 사진이 있으면 보기를 눌러 확인해요.</p>
+    <div id="faultBox">불러오는 중…</div>
+    <div id="faultPhotos"></div>
   </div>
 
   <div class="card">
@@ -56,15 +64,23 @@
 import {
   getMode, loginDevice, listAllUmbrellas, listStudents, listActiveRentals, listStudentRentals,
   setUmbrellaStatus, deleteStudent, seedInventory, friendlyError, stationQr, stationLabel,
-  bindUmbrellaTagEditor, listTheftLogs, listRentalLogs, isLocationMasterId,
-} from "/js/backend.js?v=139";
+  bindUmbrellaTagEditor, listTheftLogs, listRentalLogs, listFaultReports, getFaultReportPhotos,
+  isLocationMasterId, STATIONS, TOTAL_SLOTS, slotIsManaged,
+} from "/js/backend.js?v=140";
 
 const $ = (id) => document.getElementById(id);
 const fmt = (ts) => (ts ? new Date(ts).toLocaleString("ko-KR") : "-");
 const esc = (v) => String(v ?? "-").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const place = (code) => esc(stationLabel(code));
 const placeSlot = (code, slot) => esc(`${stationQr(code)}-${slot}`);
+function reportPlace(code) {
+  const raw = String(code || "").trim();
+  if (!raw) return "-";
+  const s = STATIONS.find((x) => x.code === raw || x.qr === raw.toUpperCase());
+  return s ? `${s.qr} · ${s.name}` : raw;
+}
 let historyUser = null;
+const openStations = new Set();
 
 function table(headers, rows, emptyText) {
   const head = headers.map((h) => `<th>${h}</th>`).join("");
@@ -113,13 +129,74 @@ async function renderHistory(user) {
 }
 
 async function loadAll() {
-  const [umbs, users, rents, thefts, rentalLogs] = await Promise.all([
+  const [umbs, users, rents, thefts, rentalLogs, faults] = await Promise.all([
     listAllUmbrellas(),
     listStudents().catch(() => []),
     listActiveRentals().catch(() => []),
     listTheftLogs().catch(() => []),
     listRentalLogs().catch(() => []),
+    listFaultReports().catch((e) => ({ error: friendlyError(e) })),
   ]);
+  const FAULT_LABEL = {
+    umbrella: "우산 고장·파손",
+    door: "보관함 문·잠금",
+    sensor: "인식·센서 오류",
+    app: "앱·결제 문제",
+    other: "기타",
+  };
+  if (faults && faults.error) {
+    $("faultBox").textContent = faults.error;
+  } else {
+    $("faultBox").innerHTML = table(
+      ["시각", "이름", "학번", "유형", "대여소", "내용", "사진"],
+      (faults || []).map((row) => {
+        const placeName = reportPlace(row.station);
+        const photos = Number(row.photoCount) || 0;
+        const view = photos
+          ? `<button type="button" class="ghost" data-fault-photo="1" data-uid="${esc(row.uid || "")}" data-sid="${esc(row.studentId || "")}" data-rid="${esc(row.id || "")}">보기 ${photos}</button>`
+          : "-";
+        return [
+          fmt(row.createdAt),
+          esc(row.name),
+          esc(row.studentId),
+          esc(FAULT_LABEL[row.category] || row.category),
+          esc(placeName),
+          `<div class="cell-wrap">${esc(row.message)}</div>`,
+          view,
+        ];
+      }),
+      "접수된 고장 신고 없음"
+    );
+    $("faultBox").querySelectorAll("button[data-fault-photo]").forEach((btn) => {
+      btn.onclick = async () => {
+        const box = $("faultPhotos");
+        box.textContent = "사진을 불러오는 중…";
+        try {
+          const photos = await getFaultReportPhotos({
+            uid: btn.dataset.uid,
+            studentId: btn.dataset.sid,
+            id: btn.dataset.rid,
+          });
+          if (!photos.length) {
+            box.textContent = "첨부된 사진이 없어요.";
+            return;
+          }
+          box.textContent = "";
+          const wrap = document.createElement("div");
+          wrap.className = "fault-photos";
+          photos.forEach((src) => {
+            const img = document.createElement("img");
+            img.alt = "신고 사진";
+            img.src = src;
+            wrap.appendChild(img);
+          });
+          box.appendChild(wrap);
+        } catch (e) {
+          box.textContent = friendlyError(e);
+        }
+      };
+    });
+  }
   $("rentalLogBox").innerHTML = table(
     ["시각", "구분", "이름", "학번", "대여소", "칸", "RFID"],
     rentalLogs.map((row) => [
@@ -139,20 +216,42 @@ async function loadAll() {
     "도난 기록 없음"
   );
 
-  $("umbBox").innerHTML = table(
-    ["ID", "대여소", "슬롯", "상태", "대여자", "변경"],
-    umbs.map((u) => {
-      const st = u.status === "out" ? "out" : "in";
-      return [
-        esc(u.id), place(u.station), esc(u.slot),
-        `<span class="pill ${st}">${st === "in" ? "보관중" : "대여중"}</span>`,
-        esc(u.rented_by),
-        `<button data-id="${u.station}|${u.slot}|in">보관</button>
-         <button data-id="${u.station}|${u.slot}|out">대여중</button>`,
-      ];
-    }),
-    "우산 데이터 없음"
-  );
+  const umbByKey = new Map((umbs || []).map((u) => [`${u.station}|${u.slot}`, u]));
+  $("umbBox").innerHTML = STATIONS.map((s) => {
+    const rows = [];
+    const count = { in: 0, out: 0, prep: 0 };
+    for (let slot = 1; slot <= TOTAL_SLOTS; slot++) {
+      const u = umbByKey.get(`${s.code}|${slot}`);
+      const managed = slotIsManaged(s.code, slot);
+      const st = managed && u && u.status === "out" ? "out" : managed ? "in" : "prep";
+      const label = st === "out" ? "대여중" : st === "in" ? "보관중" : "준비중";
+      count[st] += 1;
+      rows.push([
+        esc(`${stationQr(s.code)}-${slot}`),
+        esc(slot),
+        `<span class="pill ${st}">${label}</span>`,
+        managed ? esc(u && u.rented_by) : "-",
+        managed
+          ? `<button data-id="${s.code}|${slot}|in">보관</button>
+             <button data-id="${s.code}|${slot}|out">대여중</button>`
+          : `<span class="muted">준비중</span>`,
+      ]);
+    }
+    const open = openStations.has(s.code) ? " open" : "";
+    return `<details class="station-fold" data-station="${esc(s.code)}"${open}>
+      <summary>
+        <span class="fold-name">${place(s.code)}</span>
+        <span class="fold-count">보관중 ${count.in} · 대여중 ${count.out} · 준비중 ${count.prep}</span>
+      </summary>
+      ${table(["칸", "슬롯", "상태", "대여자", "변경"], rows, "칸 없음")}
+    </details>`;
+  }).join("");
+  $("umbBox").querySelectorAll("details.station-fold").forEach((el) => {
+    el.addEventListener("toggle", () => {
+      if (el.open) openStations.add(el.dataset.station);
+      else openStations.delete(el.dataset.station);
+    });
+  });
   $("umbBox").querySelectorAll("button[data-id]").forEach((btn) => {
     btn.onclick = async () => {
       const [station, slot, status] = btn.dataset.id.split("|");

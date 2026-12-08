@@ -238,6 +238,13 @@ function assertSlot(slot) {
   }
 }
 
+/** 실제 서보가 연결된 칸. 지금은 A7482(A1)의 1·2번만. */
+export function slotIsManaged(stationCode, slot) {
+  const n = Number(slot);
+  const s = STATIONS.find((x) => x.code === stationCode);
+  return !!(s && s.live !== false && Number.isInteger(n) && n >= 1 && n <= MAX_HW_SLOT);
+}
+
 /** 비밀번호 6~16자 */
 export function validatePassword(password) {
   const pw = String(password || "");
@@ -247,16 +254,21 @@ export function validatePassword(password) {
   return pw;
 }
 
-/** 슬롯 상태 맵 기본값: HW 슬롯은 in, 나머지는 prep */
-function emptySlots() {
+/** 슬롯 상태 맵 기본값. 연결된 칸만 in, 나머지와 미운영 거점은 prep */
+function emptySlots(stationCode) {
   const slots = {};
-  for (let i = 1; i <= TOTAL_SLOTS; i++) slots[i] = i <= MAX_HW_SLOT ? "in" : "prep";
+  for (let i = 1; i <= TOTAL_SLOTS; i++) slots[i] = slotIsManaged(stationCode, i) ? "in" : "prep";
   return slots;
 }
 
-function applyRows(slots, rows) {
+function applyRows(slots, rows, stationCode) {
   for (const u of rows || []) {
-    if (u.slot >= 1 && u.slot <= MAX_HW_SLOT) slots[u.slot] = u.status === "out" ? "out" : "in";
+    if (u.slot < 1 || u.slot > TOTAL_SLOTS) continue;
+    if (!slotIsManaged(stationCode, u.slot) || u.status === "prep") {
+      slots[u.slot] = "prep";
+      continue;
+    }
+    slots[u.slot] = u.status === "out" ? "out" : "in";
   }
   return slots;
 }
@@ -377,7 +389,7 @@ function createLocalBackend() {
     async logout() { localStorage.removeItem(LOCAL_SESSION_KEY); },
     async getStationInventory(station) {
       const r = await api("GET", `/api/station/${station}`);
-      return { station, slots: applyRows(emptySlots(), r.slots), rows: r.slots || [] };
+      return { station, slots: applyRows(emptySlots(station), r.slots, station), rows: r.slots || [] };
     },
     async getMyActiveRental(studentId) {
       const r = await api("GET", `/api/students/${studentId}/rental`);
@@ -449,6 +461,11 @@ function createLocalBackend() {
       }, headers);
     },
     async setUmbrellaStatus(p) { return api("POST", "/api/admin/umbrella-status", p); },
+    async listFaultReports() { return (await api("GET", "/api/admin/fault-reports")).reports; },
+    async getFaultReportPhotos({ studentId, id }) {
+      const r = await api("GET", `/api/admin/fault-reports/${encodeURIComponent(studentId)}/${encodeURIComponent(id)}`);
+      return r.photos || [];
+    },
     async listUmbrellaTags() { return (await api("GET", "/api/admin/umbrella-tags")).tags; },
     async addUmbrellaTag(p) { return api("POST", "/api/admin/umbrella-tags", p); },
     async removeUmbrellaTag(uid) { return api("POST", "/api/admin/umbrella-tags/delete", { uid }); },
@@ -732,7 +749,7 @@ function createFirebaseBackend() {
     async getStationInventory(station) {
       const snap = await getDocs(query(collection(db, "umbrellas"), where("station", "==", station)));
       const rows = snap.docs.map(docData);
-      return { station, slots: applyRows(emptySlots(), rows), rows };
+      return { station, slots: applyRows(emptySlots(station), rows, station), rows };
     },
 
     async getMyActiveRental(uid) {
@@ -777,6 +794,7 @@ function createFirebaseBackend() {
     /** 대여: 트랜잭션으로 슬롯 상태·대여기록·사용자·명령을 원자적으로 기록 */
     async rent({ station, slot, studentId }) {
       assertSlot(slot);
+      if (!slotIsManaged(station, slot)) throw new Error("이 대여소는 준비중이에요.");
       const user = requireUser();
       const now = Date.now();
       const due_at = now + RENT_LIMIT_MS;
@@ -832,6 +850,7 @@ function createFirebaseBackend() {
     /** 반납: 활성 대여가 있으면 비어 있는 칸(out) 어디에나 반납 */
     async return({ station, slot, studentId }) {
       assertSlot(slot);
+      if (!slotIsManaged(station, slot)) throw new Error("이 대여소는 준비중이에요.");
       const user = requireUser();
       const now = Date.now();
       const sRef = doc(db, "students", user.uid);
@@ -1038,6 +1057,7 @@ function createFirebaseBackend() {
     },
     async setUmbrellaStatus({ station, slot, status }) {
       if (!["in", "out"].includes(status)) throw new Error("status는 in/out 만 가능해요.");
+      if (!slotIsManaged(station, slot)) throw new Error("이 칸은 준비중이라 보관중/대여중으로 바꿀 수 없어요.");
       requireUser();
       if (!isStaffEmail(auth.currentUser.email)) {
         throw new Error("device 계정만 슬롯 상태를 바꿀 수 있어요.");
@@ -1049,18 +1069,62 @@ function createFirebaseBackend() {
       return { ok: true };
     },
 
-    /** 없는 문서만 생성 (device 로그인·관리 화면에서만 호출 → 비용 최소) */
+    async listFaultReports() {
+      requireDeviceUser();
+      const snap = await getDocs(collection(db, "students"));
+      const rows = [];
+      snap.docs.forEach((d) => {
+        const data = d.data() || {};
+        const list = Array.isArray(data.faultReports) ? data.faultReports : [];
+        list.forEach((item) => {
+          if (!item || typeof item !== "object") return;
+          rows.push({
+            id: item.id,
+            category: item.category,
+            message: item.message,
+            station: item.station || null,
+            createdAt: item.createdAt,
+            photoCount: Number(item.photoCount) || 0,
+            uid: d.id,
+            studentId: data.studentId || "",
+            name: data.name || "",
+          });
+        });
+      });
+      rows.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+      return rows;
+    },
+
+    async getFaultReportPhotos({ uid, id }) {
+      requireDeviceUser();
+      if (!uid || !id) return [];
+      const snap = await getDoc(doc(db, "students", uid, "faultReports", id));
+      const photos = snap.exists() && Array.isArray(snap.data().photos) ? snap.data().photos : [];
+      return photos.filter((p) => typeof p === "string" && p.startsWith("data:image/jpeg"));
+    },
+
+    /** 거점마다 1~6칸을 맞춘다. 연결된 칸의 보관중/대여중은 건드리지 않는다. */
     async seedInventory() {
       if (!auth.currentUser) return;
-      if ((auth.currentUser.email || "").toLowerCase() !== deviceEmail) return;
+      if (!isStaffEmail(auth.currentUser.email)) return;
       for (const s of STATIONS) {
-        await setDoc(doc(db, "stations", s.code), s, { merge: true });
-        for (let slot = 1; slot <= MAX_HW_SLOT; slot++) {
+        for (let slot = 1; slot <= TOTAL_SLOTS; slot++) {
           const ref = doc(db, "umbrellas", umbrellaId(s.code, slot));
-          if (!(await getDoc(ref)).exists()) {
+          const snap = await getDoc(ref);
+          const managed = slotIsManaged(s.code, slot);
+          if (!managed) {
+            const cur = snap.exists() ? snap.data() : null;
+            if (cur && cur.status === "prep" && !cur.rented_by) continue;
             await setDoc(ref, {
-              tag_uid: `${s.code}-SLOT${slot}`, station: s.code, slot,
-              status: "in", rented_by: null, rented_at: null, updated_at: Date.now(),
+              station: s.code, slot, status: "prep",
+              rented_by: null, rented_at: null, updated_at: Date.now(),
+            }, { merge: true });
+            continue;
+          }
+          if (!snap.exists()) {
+            await setDoc(ref, {
+              station: s.code, slot, status: "in",
+              rented_by: null, rented_at: null, updated_at: Date.now(),
             });
           }
         }
@@ -1242,6 +1306,8 @@ export const setUmbrellaStatus = (p) => backend.setUmbrellaStatus(p);
 export const listUmbrellaTags = () => backend.listUmbrellaTags();
 export const addUmbrellaTag = (p) => backend.addUmbrellaTag(p);
 export const removeUmbrellaTag = (uid) => backend.removeUmbrellaTag(uid);
+export const listFaultReports = () => backend.listFaultReports();
+export const getFaultReportPhotos = (p) => backend.getFaultReportPhotos(p);
 export const listTheftLogs = () => backend.listTheftLogs();
 export const listRentalLogs = () => backend.listRentalLogs();
 export const seedInventory = () => backend.seedInventory();

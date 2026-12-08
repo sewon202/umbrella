@@ -228,9 +228,19 @@ const q = {
   ),
 };
 
+const TOTAL_SLOTS = 6;
+const slotIsManaged = (code, slot) => code === "A1" && Number.isInteger(slot) && slot >= 1 && slot <= MAX_HW_SLOT;
+const upsertPrep = db.prepare(
+  `INSERT INTO umbrellas(station, slot, tag_uid, status, rented_by, rented_at)
+   VALUES (?, ?, NULL, 'prep', NULL, NULL)
+   ON CONFLICT(station, slot) DO UPDATE SET status = 'prep', rented_by = NULL, rented_at = NULL`
+);
 for (const [code, name] of STATIONS) {
   q.insertStation.run(code, name);
-  for (let slot = 1; slot <= MAX_HW_SLOT; slot++) q.insertUmbrella.run(code, slot);
+  for (let slot = 1; slot <= TOTAL_SLOTS; slot++) {
+    if (slotIsManaged(code, slot)) q.insertUmbrella.run(code, slot);
+    else upsertPrep.run(code, slot);
+  }
 }
 
 // ---------- 헬퍼 ----------
@@ -726,6 +736,7 @@ app.post("/api/rent", (req, res) => {
   const slot = toSlot(req.body && req.body.slot);
   const studentId = String((req.body && req.body.studentId) || "");
   if (!station || !studentId) return bad(res, "station/studentId가 필요해요.");
+  if (!slotIsManaged(station, slot)) return bad(res, "이 대여소는 준비중이에요.", 409);
   if (!assertSlot(res, slot)) return;
 
   const u = q.umbrellaAt.get(station, slot);
@@ -767,6 +778,7 @@ app.post("/api/return", (req, res) => {
   const station = toStation(req.body && req.body.station);
   const slot = toSlot(req.body && req.body.slot);
   const studentId = String((req.body && req.body.studentId) || "");
+  if (!slotIsManaged(station, slot)) return bad(res, "이 대여소는 준비중이에요.", 409);
   if (!assertSlot(res, slot)) return;
 
   const active = q.activeRental.get(studentId);
@@ -905,12 +917,50 @@ app.post("/api/admin/umbrella-tags/delete", (req, res) => {
   db.prepare("DELETE FROM umbrella_tags WHERE uid = ?").run(uid);
   res.json({ ok: true, uid });
 });
+app.get("/api/admin/fault-reports", (_req, res) => {
+  const students = db.prepare("SELECT student_id, name, fault_reports FROM students").all();
+  const reports = [];
+  for (const s of students) {
+    let list = [];
+    try { list = s.fault_reports ? JSON.parse(s.fault_reports) : []; } catch { list = []; }
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const photos = Array.isArray(item.photos) ? item.photos : [];
+      reports.push({
+        id: item.id,
+        category: item.category,
+        message: item.message,
+        station: item.station || null,
+        createdAt: item.createdAt,
+        photoCount: Number(item.photoCount) || photos.length,
+        studentId: s.student_id,
+        name: s.name,
+        uid: s.student_id,
+      });
+    }
+  }
+  reports.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  res.json({ reports });
+});
+app.get("/api/admin/fault-reports/:studentId/:id", (req, res) => {
+  const studentId = String(req.params.studentId || "");
+  const id = String(req.params.id || "");
+  const s = q.getStudent.get(studentId);
+  let list = [];
+  try { list = s && s.fault_reports ? JSON.parse(s.fault_reports) : []; } catch { list = []; }
+  const item = Array.isArray(list) ? list.find((row) => row && row.id === id) : null;
+  const photos = item && Array.isArray(item.photos)
+    ? item.photos.filter((p) => typeof p === "string" && p.startsWith("data:image/jpeg"))
+    : [];
+  res.json({ photos });
+});
 app.post("/api/admin/umbrella-status", (req, res) => {
   const station = toStation(req.body && req.body.station);
   const slot = toSlot(req.body && req.body.slot);
   const status = req.body && req.body.status;
   if (!["in", "out"].includes(status)) return bad(res, "status는 in/out 만 가능해요.");
-  if (!assertSlot(res, slot)) return;
+  if (!slotIsManaged(station, slot)) return bad(res, "이 칸은 준비중이라 보관중/대여중으로 바꿀 수 없어요.");
   q.setUmbrella.run(status, null, null, station, slot);
   res.json({ ok: true });
 });

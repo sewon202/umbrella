@@ -24,8 +24,44 @@ pre{background:#12202B;color:#E8F0F5;padding:12px;border-radius:10px;overflow:au
 .master-mark{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;background:#009BCB;color:#fff;font-size:12px;font-weight:800}
 .master-name{color:#009BCB;font-weight:800}
 .in{background:#E3F2E8;color:#1B5E20}.out{background:#FDECEA;color:#B3261E}
+.prep{background:#EEF2F5;color:#5C6B76}
+.cell-wrap{white-space:normal;overflow-wrap:anywhere;min-width:160px;max-width:360px}
+.fault-photos{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.fault-photos img{width:140px;height:140px;object-fit:cover;border-radius:8px;background:#e8eef2}
 code{background:#eef;padding:1px 5px;border-radius:4px}
 .table-scroll { width: 100%; }
+.station-fold {
+  border: 1px solid #dde;
+  border-radius: 10px;
+  background: #fff;
+  margin: 8px 0;
+}
+.station-fold summary {
+  cursor: pointer;
+  list-style: none;
+  display: block;
+  position: relative;
+  padding: 12px 12px 12px 30px;
+  font-weight: 700;
+}
+.station-fold summary::-webkit-details-marker { display: none; }
+.station-fold summary::before {
+  content: "▸";
+  color: #667;
+  position: absolute;
+  left: 12px;
+  top: 14px;
+}
+.station-fold[open] summary::before { content: "▾"; }
+.station-fold summary .fold-name,
+.station-fold summary .fold-count { display: block; }
+.station-fold summary .fold-count {
+  color: #667;
+  font-weight: 600;
+  font-size: 12px;
+  margin-top: 2px;
+}
+.station-fold .table-scroll { padding: 0 8px 8px; }
 a.btn { display: inline-block; text-decoration: none; }
 
 @media (max-width: 720px) {
@@ -42,6 +78,8 @@ a.btn { display: inline-block; text-decoration: none; }
   .table-scroll table { width: max-content; min-width: 100%; }
   .table-scroll th,
   .table-scroll td { white-space: nowrap; }
+  .station-fold summary { align-items: center; }
+  .table-scroll td .cell-wrap { white-space: normal; }
   .row { flex-direction: column; align-items: stretch; }
   .row > * { min-width: 0; width: 100%; flex: none; }
   input, select { width: 100%; max-width: 100%; }
