@@ -268,7 +268,9 @@ service cloud.firestore {
     match /rental_logs/{id} {
       allow read: if isDevice();
       allow create: if isStudent()
-        && request.resource.data.keys().hasOnly(['kind', 'studentUid', 'studentId', 'name', 'station', 'slot', 'created_at'])
+        && request.resource.data.keys().hasOnly(['kind', 'studentUid', 'studentId', 'name', 'station', 'slot', 'uid', 'created_at'])
+        && request.resource.data.uid is string
+        && request.resource.data.uid.size() <= 20
         && request.resource.data.kind in ['rent', 'return']
         && request.resource.data.studentUid == request.auth.uid
         && request.resource.data.studentId is string

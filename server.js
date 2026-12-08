@@ -77,6 +77,7 @@ db.exec(`
     name       TEXT,
     station    TEXT,
     slot       INTEGER,
+    uid        TEXT,
     created_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS umbrella_tags (
@@ -98,6 +99,8 @@ for (const sql of [
   "ALTER TABLE umbrellas ADD COLUMN rented_at INTEGER",
   "ALTER TABLE rentals ADD COLUMN station TEXT",
   "ALTER TABLE rentals ADD COLUMN slot INTEGER",
+  "ALTER TABLE rentals ADD COLUMN uid TEXT",
+  "ALTER TABLE rental_logs ADD COLUMN uid TEXT",
   "ALTER TABLE students ADD COLUMN lms_verified INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE students ADD COLUMN lms_verified_at INTEGER",
   "ALTER TABLE students ADD COLUMN payment_brand TEXT",
@@ -196,13 +199,13 @@ const q = {
     "UPDATE umbrellas SET tag_uid = NULL WHERE tag_uid = ? AND NOT (station = ? AND slot = ?)"
   ),
   insertRental: db.prepare(
-    "INSERT INTO rentals(student_id, station, slot, rented_at, due_at) VALUES (?,?,?,?,?)"
+    "INSERT INTO rentals(student_id, station, slot, rented_at, due_at, uid) VALUES (?,?,?,?,?,?)"
   ),
   insertRentalLog: db.prepare(
-    "INSERT INTO rental_logs(kind, student_id, name, station, slot, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    "INSERT INTO rental_logs(kind, student_id, name, station, slot, uid, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
   ),
   listRentalLogs: db.prepare(
-    "SELECT id, kind, student_id, name, station, slot, created_at FROM rental_logs ORDER BY created_at DESC LIMIT 40"
+    "SELECT id, kind, student_id, name, station, slot, uid, created_at FROM rental_logs ORDER BY created_at DESC LIMIT 40"
   ),
   closeRental: db.prepare("UPDATE rentals SET returned_at = ? WHERE id = ?"),
   insertCommand: db.prepare(
@@ -741,8 +744,9 @@ app.post("/api/rent", (req, res) => {
   db.exec("BEGIN");
   try {
     q.setUmbrella.run("out", studentId, now, station, slot);
-    const r = q.insertRental.run(studentId, station, slot, now, due_at);
-    q.insertRentalLog.run("rent", studentId, student.name || "", station, slot, now);
+    const tag = normTagUid(u.tag_uid);
+    const r = q.insertRental.run(studentId, station, slot, now, due_at, tag);
+    q.insertRentalLog.run("rent", studentId, student.name || "", station, slot, tag, now);
     const c = q.insertCommand.run(station, slot, "open", studentId, now);
     db.exec("COMMIT");
     res.json({
@@ -775,7 +779,7 @@ app.post("/api/return", (req, res) => {
     q.setUmbrella.run("in", null, null, station, slot);
     q.closeRental.run(now, active.id);
     const who = q.getStudent.get(studentId);
-    q.insertRentalLog.run("return", studentId, (who && who.name) || "", station, slot, now);
+    q.insertRentalLog.run("return", studentId, (who && who.name) || "", station, slot, normTagUid(active.uid), now);
     const c = q.insertCommand.run(station, slot, "open_return", studentId, now);
     db.exec("COMMIT");
     res.json({
@@ -866,6 +870,7 @@ app.get("/api/admin/rental-logs", (_req, res) => {
     name: row.name,
     station: row.station,
     slot: row.slot,
+    uid: row.uid || "",
     created_at: row.created_at,
   }));
   res.json({ logs });

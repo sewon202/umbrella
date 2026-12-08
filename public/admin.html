@@ -40,7 +40,7 @@
 
   <div class="card">
     <h2>우산 대여 로그</h2>
-    <p class="muted">대여와 반납이 일어날 때마다 한 줄씩 남아요.</p>
+    <p class="muted">대여와 반납이 일어날 때마다 한 줄씩 남아요. RFID가 없으면 비워 둡니다.</p>
     <div id="rentalLogBox">불러오는 중…</div>
   </div>
 
@@ -57,7 +57,7 @@ import {
   getMode, loginDevice, listAllUmbrellas, listStudents, listActiveRentals, listStudentRentals,
   setUmbrellaStatus, deleteStudent, seedInventory, friendlyError, stationQr, stationLabel,
   bindUmbrellaTagEditor, listTheftLogs, listRentalLogs, isLocationMasterId,
-} from "/js/backend.js?v=133";
+} from "/js/backend.js?v=134";
 
 const $ = (id) => document.getElementById(id);
 const fmt = (ts) => (ts ? new Date(ts).toLocaleString("ko-KR") : "-");
@@ -121,7 +121,7 @@ async function loadAll() {
     listRentalLogs().catch(() => []),
   ]);
   $("rentalLogBox").innerHTML = table(
-    ["시각", "구분", "이름", "학번", "대여소", "칸"],
+    ["시각", "구분", "이름", "학번", "대여소", "칸", "RFID"],
     rentalLogs.map((row) => [
       fmt(row.created_at),
       row.kind === "return" ? "반납" : "대여",
@@ -129,6 +129,7 @@ async function loadAll() {
       esc(row.studentId),
       place(row.station),
       esc(row.slot),
+      row.uid ? `<code>${esc(row.uid)}</code>` : "",
     ]),
     "대여 로그 없음"
   );

@@ -780,16 +780,17 @@ function createFirebaseBackend() {
           throw new Error("재학생 인증 후 대여해 주세요.");
         }
         const studentName = String(sSnap.data().name || "").slice(0, 40);
+        const tag = normalizeTagUid(u.tag_uid);
         tx.set(uRef, {
           station, slot, status: "out",
           rented_by: studentId, rented_at: now, updated_at: now,
         }, { merge: true });
         tx.set(rRef, {
-          studentId, studentUid: user.uid, station, slot,
+          studentId, studentUid: user.uid, station, slot, uid: tag,
           rented_at: now, due_at, returned_at: null, status: "active",
         });
         tx.set(sRef, {
-          activeRental: { rentalId: rRef.id, station, slot, rented_at: now, due_at },
+          activeRental: { rentalId: rRef.id, station, slot, rented_at: now, due_at, uid: tag },
           updated_at: now,
         }, { merge: true });
         tx.set(doc(collection(db, "rental_logs")), {
@@ -797,7 +798,7 @@ function createFirebaseBackend() {
           studentUid: user.uid,
           studentId: String(studentId || "").slice(0, 10),
           name: studentName,
-          station, slot, created_at: now,
+          station, slot, uid: tag, created_at: now,
         });
         return newCommand(tx, { station, slot, studentId, action: "open", now });
       });
@@ -839,7 +840,9 @@ function createFirebaseBackend() {
           studentUid: user.uid,
           studentId: String(studentId || (sSnap.data() && sSnap.data().studentId) || "").slice(0, 10),
           name: String(sSnap.exists() ? sSnap.data().name || "" : "").slice(0, 40),
-          station, slot, created_at: now,
+          station, slot,
+          uid: normalizeTagUid(active.uid),
+          created_at: now,
         });
         // 반납 전용: 보드가 RFID+IR 인식 후 자동 닫힘
         return newCommand(tx, { station, slot, studentId, action: "open_return", now });
