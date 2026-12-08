@@ -211,13 +211,6 @@ function consumeEntryStation() {
 }
 
 async function openLinkedStation(code) {
-  const meta = STATIONS.find((s) => s.code === code);
-  if (!meta || meta.live === false) {
-    state.station = code;
-    syncUserChrome();
-    show("v-home", { tab: "home" });
-    return;
-  }
   const entered = await enterStation(code);
   if (!entered) show("v-home", { tab: "home" });
 }
@@ -970,6 +963,7 @@ const NEAR_RADIUS_M = 50;
 const NEAR_MAX_ACCURACY_M = 120;
 const NEAR_CACHE_MS = 20000;
 const NEAR_FAR_MSG = "보관함 가까이에서 다시 시도해 주세요.";
+const PLANNED_STATION_MSG = "추후 지원 예정이에요. 지금은 형남공학관 2층 입구만 이용할 수 있어요.";
 const NEAR_DENY_MSG = "위치 허용이 필요해요. 위치 권한을 허용한 뒤 다시 시도해 주세요.";
 const NEAR_FAIL_MSG = "위치를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.";
 let nearFix = null;
@@ -998,6 +992,29 @@ function hideNearBanner() {
   if (!el) return;
   el.hidden = true;
   el.textContent = "";
+}
+
+function stationIsLive(stationCode) {
+  const meta = STATIONS.find((s) => s.code === stationCode);
+  return !!(meta && meta.live !== false);
+}
+
+function showPlannedStation() {
+  if ($("v-code").classList.contains("on")) {
+    $("codeErr").textContent = PLANNED_STATION_MSG;
+  }
+  if ($("v-qr").classList.contains("on")) {
+    showQrToast(PLANNED_STATION_MSG);
+    setQrHint("다른 대여소 QR을 비춰 주세요");
+  }
+  const el = $("nearBanner");
+  if (!el) return;
+  el.textContent = PLANNED_STATION_MSG;
+  nearRetryCode = "";
+  nearBannerAction = "";
+  el.hidden = false;
+  clearTimeout(nearBannerTimer);
+  nearBannerTimer = setTimeout(hideNearBanner, 8000);
 }
 
 function showNearBanner(message, stationCode) {
@@ -1165,6 +1182,10 @@ async function enterStation(code) {
     } else {
       showQrToast("알 수 없는 대여소 코드예요.");
     }
+    return false;
+  }
+  if (!stationIsLive(station)) {
+    showPlannedStation();
     return false;
   }
   const near = await ensureNearStation(station);
@@ -2796,6 +2817,12 @@ async function handleQrPayload(hit) {
     return;
   }
 
+  if (!stationIsLive(station)) {
+    showPlannedStation();
+    resetQrConfirm();
+    return;
+  }
+
   qrHandling = true;
   hideQrToast();
   setQrHint("위치를 확인하고 있어요");
@@ -2845,6 +2872,10 @@ async function submitCodeEntry() {
     input.classList.remove("shake");
     void input.offsetWidth;
     input.classList.add("shake");
+    return;
+  }
+  if (!stationIsLive(station)) {
+    showPlannedStation();
     return;
   }
   const button = $("codeSubmit");
