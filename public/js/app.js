@@ -29,7 +29,8 @@ import {
   paymentMethodLabel,
   CARD_ISSUERS,
   STATIONS,
-} from "/js/backend.js?v=129";
+  isLocationMasterId,
+} from "/js/backend.js?v=133";
 import { startQrScan, stopQrScan, setTorch, getTorchOn, fitQrVideoCover } from "/js/qr-scan.js?v=59";
 import { createDoorSync } from "/js/door-sync.js?v=10";
 import {
@@ -527,6 +528,7 @@ function closeVerifyForm() {
 
 function show(id, { tab, dir, instant } = {}) {
   if (state.paying && id !== "v-pick" && id !== "v-return-done") return Promise.resolve();
+  if (id !== "v-pick") hideVerifyGate();
   if (id !== "v-settings") closeVerifyForm();
   const to = $(id);
   if (!to) return Promise.resolve();
@@ -949,8 +951,6 @@ async function refreshInventory() {
 
 /** 대여소 입장 허용 반경. 실내 오차를 감안해 80m. */
 const NEAR_RADIUS_M = 80;
-/** 이 학번만 위치와 상관없이 대여함에 들어간다. 다른 계정은 넣지 않는다. */
-const LOCATION_MASTER_IDS = new Set(["20262589"]);
 /** 이보다 흐린 좌표는 대략 위치라서 80m 판정에 쓰지 않는다. */
 const NEAR_MAX_ACCURACY_M = 120;
 const NEAR_CACHE_MS = 20000;
@@ -962,6 +962,7 @@ let nearFix = null;
 let nearFixPromise = null;
 let nearBannerTimer = 0;
 let nearRetryCode = "";
+let nearBannerAction = "";
 
 function metersBetween(aLat, aLng, bLat, bLng) {
   const R = 6371000;
@@ -978,6 +979,7 @@ function hideNearBanner() {
   clearTimeout(nearBannerTimer);
   nearBannerTimer = 0;
   nearRetryCode = "";
+  nearBannerAction = "";
   const el = $("nearBanner");
   if (!el) return;
   el.hidden = true;
@@ -989,9 +991,46 @@ function showNearBanner(message, stationCode) {
   if (!el) return;
   el.textContent = message;
   nearRetryCode = stationCode || "";
+  nearBannerAction = "retry";
   el.hidden = false;
   clearTimeout(nearBannerTimer);
   nearBannerTimer = setTimeout(hideNearBanner, 8000);
+}
+
+function showVerifyHint() {
+  const el = $("nearBanner");
+  if (!el) return;
+  el.textContent = "재학생 인증 후 대여해 주세요.";
+  nearRetryCode = "";
+  nearBannerAction = "verify";
+  el.hidden = false;
+  clearTimeout(nearBannerTimer);
+  nearBannerTimer = setTimeout(hideNearBanner, 8000);
+}
+
+function needsStudentVerify() {
+  return !!(state.user && state.user.lmsVerified !== true && !hasActiveRental());
+}
+
+function hideVerifyGate() {
+  const el = $("verifyGate");
+  if (el) el.hidden = true;
+}
+
+function showVerifyGate() {
+  const el = $("verifyGate");
+  if (!el) return;
+  el.hidden = false;
+}
+
+function openStudentVerify() {
+  hideVerifyGate();
+  hideNearBanner();
+  show("v-settings", { tab: "settings" });
+  const form = $("verifyForm");
+  if (form) form.hidden = false;
+  const pw = $("verifyPw");
+  if (pw) pw.focus();
 }
 
 /** 정밀 GPS. maximumAge 0 이라 이전에 받아 둔 대략 위치를 쓰지 않는다. */
@@ -1025,8 +1064,7 @@ function readPrecisePosition() {
 
 function isLocationMaster(studentId) {
   const raw = studentId != null ? studentId : (state.user && state.user.id);
-  const id = String(raw || "").replace(/\D/g, "");
-  return LOCATION_MASTER_IDS.has(id);
+  return isLocationMasterId(raw);
 }
 
 function warmPrecisePosition() {
@@ -1090,6 +1128,7 @@ async function enterStation(code) {
   tick();
   render();
   show("v-pick");
+  if (needsStudentVerify()) showVerifyGate();
   return true;
 }
 
@@ -1796,6 +1835,10 @@ async function go() {
   if (!isReturn && rentBlocked()) {
     syncUserChrome();
     show("v-home", { tab: "home" });
+    return;
+  }
+  if (!isReturn && needsStudentVerify()) {
+    showVerifyGate();
     return;
   }
   if (isReturn && state.slots[slot] !== "out") {
@@ -2626,6 +2669,12 @@ function presentQr({ instant = false } = {}) {
     show("v-home", { tab: "home" });
     return;
   }
+  if (needsStudentVerify()) {
+    hideVerifyGate();
+    show("v-home", { tab: "home" });
+    showVerifyHint();
+    return;
+  }
   warmPrecisePosition();
   if (cameraIsLive()) return;
   if (qrBusy) return;
@@ -2703,6 +2752,12 @@ async function handleQrPayload(hit) {
 }
 
 async function openCodeEntry() {
+  if (needsStudentVerify()) {
+    hideVerifyGate();
+    show("v-home", { tab: "home" });
+    showVerifyHint();
+    return;
+  }
   closeQrCamera();
   $("codeErr").textContent = "";
   $("codeInput").value = "";
@@ -3100,7 +3155,12 @@ $("qrTorch").onclick = async () => {
 $("codeBack").onclick = () => presentQr({ instant: true });
 $("codeToQr").onclick = () => presentQr({ instant: true });
 $("codeSubmit").onclick = submitCodeEntry;
+$("verifyGateGo").onclick = () => openStudentVerify();
 $("nearBanner").onclick = async () => {
+  if (nearBannerAction === "verify") {
+    openStudentVerify();
+    return;
+  }
   const code = nearRetryCode;
   if (!code) return;
   nearRetryCode = "";

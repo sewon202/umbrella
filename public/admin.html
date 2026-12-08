@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>관리 · Umbrella DB</title>
-<link rel="stylesheet" href="/css/admin.css">
+<link rel="stylesheet" href="/css/admin.css?v=2">
 </head>
 <body>
   <h1>우산 / 사용자 DB 관리</h1>
@@ -39,6 +39,12 @@
   </div>
 
   <div class="card">
+    <h2>우산 대여 로그</h2>
+    <p class="muted">대여와 반납이 일어날 때마다 한 줄씩 남아요.</p>
+    <div id="rentalLogBox">불러오는 중…</div>
+  </div>
+
+  <div class="card">
     <h2>활성 대여</h2>
     <div id="rentBox">불러오는 중…</div>
   </div>
@@ -50,8 +56,8 @@
 import {
   getMode, loginDevice, listAllUmbrellas, listStudents, listActiveRentals, listStudentRentals,
   setUmbrellaStatus, deleteStudent, seedInventory, friendlyError, stationQr, stationLabel,
-  bindUmbrellaTagEditor, listTheftLogs,
-} from "/js/backend.js?v=132";
+  bindUmbrellaTagEditor, listTheftLogs, listRentalLogs, isLocationMasterId,
+} from "/js/backend.js?v=133";
 
 const $ = (id) => document.getElementById(id);
 const fmt = (ts) => (ts ? new Date(ts).toLocaleString("ko-KR") : "-");
@@ -107,12 +113,25 @@ async function renderHistory(user) {
 }
 
 async function loadAll() {
-  const [umbs, users, rents, thefts] = await Promise.all([
+  const [umbs, users, rents, thefts, rentalLogs] = await Promise.all([
     listAllUmbrellas(),
     listStudents().catch(() => []),
     listActiveRentals().catch(() => []),
     listTheftLogs().catch(() => []),
+    listRentalLogs().catch(() => []),
   ]);
+  $("rentalLogBox").innerHTML = table(
+    ["시각", "구분", "이름", "학번", "대여소", "칸"],
+    rentalLogs.map((row) => [
+      fmt(row.created_at),
+      row.kind === "return" ? "반납" : "대여",
+      esc(row.name),
+      esc(row.studentId),
+      place(row.station),
+      esc(row.slot),
+    ]),
+    "대여 로그 없음"
+  );
   $("theftBox").innerHTML = table(
     ["시각", "대여소", "칸", "RFID"],
     thefts.map((t) => [fmt(t.created_at), place(t.station), esc(t.slot), `<code>${esc(t.uid || "-")}</code>`]),
@@ -146,16 +165,22 @@ async function loadAll() {
   });
 
   $("userBox").innerHTML = table(
-    ["학번", "이름", "재학생 인증", "결제수단", "가입", "활성 대여", "관리"],
-    users.map((u) => [
-      esc(u.studentId), esc(u.name), u.lmsVerified ? "인증됨" : "미인증",
+    ["", "학번", "이름", "재학생 인증", "결제수단", "가입", "활성 대여", "관리"],
+    users.map((u) => {
+      const master = isLocationMasterId(u.studentId);
+      return [
+      master ? `<span class="master-mark" title="마스터">M</span>` : "",
+      esc(u.studentId),
+      master ? `<span class="master-name">${esc(u.name)}</span>` : esc(u.name),
+      u.lmsVerified ? "인증됨" : "미인증",
       (u.paymentRegistered || u.paymentMethod) ? "등록됨" : "미등록",
       fmt(u.created_at),
       u.activeRental
         ? `${placeSlot(u.activeRental.station, u.activeRental.slot)} · ${fmt(u.activeRental.rented_at)}`
         : "-",
       `<span class="row-actions"><button class="ghost" type="button" data-act="history" data-uid="${esc(u.uid || "")}" data-sid="${esc(u.studentId || "")}" data-name="${esc(u.name || "")}">기록</button><button class="danger" type="button" data-act="delete" data-uid="${esc(u.uid || "")}" data-sid="${esc(u.studentId || "")}" data-name="${esc(u.name || "")}">삭제</button></span>`,
-    ]),
+    ];
+    }),
     "사용자 없음 (앱에서 회원가입)"
   );
   $("userBox").querySelectorAll("button[data-act]").forEach((btn) => {

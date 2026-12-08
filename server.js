@@ -70,6 +70,15 @@ db.exec(`
     uid        TEXT,
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS rental_logs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    student_id TEXT,
+    name       TEXT,
+    station    TEXT,
+    slot       INTEGER,
+    created_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS umbrella_tags (
     uid        TEXT PRIMARY KEY,
     name       TEXT,
@@ -188,6 +197,12 @@ const q = {
   ),
   insertRental: db.prepare(
     "INSERT INTO rentals(student_id, station, slot, rented_at, due_at) VALUES (?,?,?,?,?)"
+  ),
+  insertRentalLog: db.prepare(
+    "INSERT INTO rental_logs(kind, student_id, name, station, slot, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+  ),
+  listRentalLogs: db.prepare(
+    "SELECT id, kind, student_id, name, station, slot, created_at FROM rental_logs ORDER BY created_at DESC LIMIT 40"
   ),
   closeRental: db.prepare("UPDATE rentals SET returned_at = ? WHERE id = ?"),
   insertCommand: db.prepare(
@@ -717,6 +732,9 @@ app.post("/api/rent", (req, res) => {
   if (student && unpaidView(student.unpaid_fee)) {
     return bad(res, "미납액이 있어 대여할 수 없어요. 먼저 결제해 주세요.", 409);
   }
+  if (!student || !student.lms_verified) {
+    return bad(res, "재학생 인증 후 대여해 주세요.", 403);
+  }
 
   const now = Date.now();
   const due_at = now + RENT_LIMIT_MS;
@@ -724,6 +742,7 @@ app.post("/api/rent", (req, res) => {
   try {
     q.setUmbrella.run("out", studentId, now, station, slot);
     const r = q.insertRental.run(studentId, station, slot, now, due_at);
+    q.insertRentalLog.run("rent", studentId, student.name || "", station, slot, now);
     const c = q.insertCommand.run(station, slot, "open", studentId, now);
     db.exec("COMMIT");
     res.json({
@@ -755,6 +774,8 @@ app.post("/api/return", (req, res) => {
   try {
     q.setUmbrella.run("in", null, null, station, slot);
     q.closeRental.run(now, active.id);
+    const who = q.getStudent.get(studentId);
+    q.insertRentalLog.run("return", studentId, (who && who.name) || "", station, slot, now);
     const c = q.insertCommand.run(station, slot, "open_return", studentId, now);
     db.exec("COMMIT");
     res.json({
@@ -837,6 +858,18 @@ function normTagUid(raw) {
   if (uid.length < 4 || uid.length > 20) return "";
   return uid;
 }
+app.get("/api/admin/rental-logs", (_req, res) => {
+  const logs = q.listRentalLogs.all().map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    studentId: row.student_id,
+    name: row.name,
+    station: row.station,
+    slot: row.slot,
+    created_at: row.created_at,
+  }));
+  res.json({ logs });
+});
 app.get("/api/admin/theft-logs", (_req, res) => {
   const logs = db.prepare(
     "SELECT id, station, slot, uid, created_at FROM theft_logs ORDER BY created_at DESC LIMIT 30"

@@ -198,6 +198,14 @@ export function stationQr(code) {
   return (s && (s.qr || s.code)) || code || "—";
 }
 
+/** 위치 확인 없이 대여함에 들어갈 수 있는 학번. 이 목록 밖에는 넣지 않는다. */
+export const LOCATION_MASTER_IDS = ["20262589", "20269998"];
+
+export function isLocationMasterId(studentId) {
+  const id = String(studentId || "").replace(/\D/g, "");
+  return LOCATION_MASTER_IDS.includes(id);
+}
+
 /** UI 표시: A7482 · 형남공학관 2층 입구 */
 export function stationLabel(code) {
   const s = STATIONS.find((x) => x.code === code);
@@ -440,6 +448,7 @@ function createLocalBackend() {
     async addUmbrellaTag(p) { return api("POST", "/api/admin/umbrella-tags", p); },
     async removeUmbrellaTag(uid) { return api("POST", "/api/admin/umbrella-tags/delete", { uid }); },
     async listTheftLogs() { return (await api("GET", "/api/admin/theft-logs")).logs; },
+    async listRentalLogs() { return (await api("GET", "/api/admin/rental-logs")).logs; },
     async seedInventory() {},
     async fetchNextCommand(station = "A1") {
       return api("GET", `/api/device/next?station=${station}&key=${DEVICE_KEY}`);
@@ -767,6 +776,10 @@ function createFirebaseBackend() {
         if (sSnap.exists() && unpaidView(sSnap.data().unpaidFee)) {
           throw new Error("미납액이 있어 대여할 수 없어요. 먼저 결제해 주세요.");
         }
+        if (!sSnap.exists() || sSnap.data().lmsVerified !== true) {
+          throw new Error("재학생 인증 후 대여해 주세요.");
+        }
+        const studentName = String(sSnap.data().name || "").slice(0, 40);
         tx.set(uRef, {
           station, slot, status: "out",
           rented_by: studentId, rented_at: now, updated_at: now,
@@ -779,6 +792,13 @@ function createFirebaseBackend() {
           activeRental: { rentalId: rRef.id, station, slot, rented_at: now, due_at },
           updated_at: now,
         }, { merge: true });
+        tx.set(doc(collection(db, "rental_logs")), {
+          kind: "rent",
+          studentUid: user.uid,
+          studentId: String(studentId || "").slice(0, 10),
+          name: studentName,
+          station, slot, created_at: now,
+        });
         return newCommand(tx, { station, slot, studentId, action: "open", now });
       });
 
@@ -814,6 +834,13 @@ function createFirebaseBackend() {
           });
         }
         tx.set(sRef, { activeRental: null, updated_at: now }, { merge: true });
+        tx.set(doc(collection(db, "rental_logs")), {
+          kind: "return",
+          studentUid: user.uid,
+          studentId: String(studentId || (sSnap.data() && sSnap.data().studentId) || "").slice(0, 10),
+          name: String(sSnap.exists() ? sSnap.data().name || "" : "").slice(0, 40),
+          station, slot, created_at: now,
+        });
         // 반납 전용: 보드가 RFID+IR 인식 후 자동 닫힘
         return newCommand(tx, { station, slot, studentId, action: "open_return", now });
       });
@@ -969,6 +996,11 @@ function createFirebaseBackend() {
     async listTheftLogs() {
       requireDeviceUser();
       const snap = await getDocs(query(collection(db, "theft_logs"), orderBy("created_at", "desc"), limit(30)));
+      return snap.docs.map(docData);
+    },
+    async listRentalLogs() {
+      requireDeviceUser();
+      const snap = await getDocs(query(collection(db, "rental_logs"), orderBy("created_at", "desc"), limit(40)));
       return snap.docs.map(docData);
     },
     async removeUmbrellaTag(uid) {
@@ -1188,6 +1220,7 @@ export const listUmbrellaTags = () => backend.listUmbrellaTags();
 export const addUmbrellaTag = (p) => backend.addUmbrellaTag(p);
 export const removeUmbrellaTag = (uid) => backend.removeUmbrellaTag(uid);
 export const listTheftLogs = () => backend.listTheftLogs();
+export const listRentalLogs = () => backend.listRentalLogs();
 export const seedInventory = () => backend.seedInventory();
 export const fetchNextCommand = (s) => backend.fetchNextCommand(s);
 export const markCommandDone = (id) => backend.markCommandDone(id);

@@ -2451,6 +2451,34 @@ main.vt-busy > #v-qr.vt-from {
 }
 .near-banner[hidden] { display: none; }
 
+.verify-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(6, 24, 32, 0.56);
+}
+.verify-gate[hidden] { display: none; }
+.verify-gate-card {
+  width: min(340px, 100%);
+  padding: 22px 18px 16px;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.2);
+}
+.verify-gate-card p {
+  margin: 0 0 16px;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.4;
+  color: var(--ink);
+  text-align: center;
+}
+.verify-gate-card .btn { width: 100%; }
+
 .qr-toast {
   position: fixed;
   left: 50%;

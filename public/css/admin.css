@@ -19,5 +19,7 @@ pre{background:#12202B;color:#E8F0F5;padding:12px;border-radius:10px;overflow:au
 .row > *{flex:1;min-width:120px}
 .ok{color:#2E7D32}.err{color:#B3261E}
 .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700}
+.master-mark{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;background:#009BCB;color:#fff;font-size:12px;font-weight:800}
+.master-name{color:#009BCB;font-weight:800}
 .in{background:#E3F2E8;color:#1B5E20}.out{background:#FDECEA;color:#B3261E}
 code{background:#eef;padding:1px 5px;border-radius:4px}
