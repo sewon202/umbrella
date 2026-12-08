@@ -249,6 +249,18 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // 등록된 우산 RFID. 보드는 uids 문자열을 읽고, 등록은 device만.
+    match /config/{id} {
+      allow read: if signedIn();
+      allow create, update: if isDevice() && id == 'umbrella_tags'
+        && request.resource.data.uids is string
+        && request.resource.data.uids.size() <= 800
+        && request.resource.data.items is list
+        && request.resource.data.items.size() <= 24
+        && request.resource.data.updated_at is int;
+      allow delete: if false;
+    }
+
     match /auth_guards/{id} {
       allow read, write: if false;
     }

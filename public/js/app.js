@@ -138,6 +138,82 @@ function readStationFromHash() {
   return resolveStationKey(k);
 }
 
+const ENTRY_STATION_KEY = "umbrella.entryStation";
+
+function readEntryStore() {
+  try { return sessionStorage.getItem(ENTRY_STATION_KEY) || ""; } catch (_) { return ""; }
+}
+
+function writeEntryStore(code) {
+  try {
+    if (code) sessionStorage.setItem(ENTRY_STATION_KEY, code);
+    else sessionStorage.removeItem(ENTRY_STATION_KEY);
+  } catch (_) { /* 사생활 보호 모드에서는 이번 페이지만 기억 */ }
+}
+
+/** 인쇄 QR: /s/A7482 또는 ?s=A7482. #A1 처럼 앱이 붙인 내부 코드는 입장 링크가 아니다. */
+function linkedStation() {
+  const parts = location.pathname.split("/").filter(Boolean);
+  const sAt = parts.findIndex((p) => p.toLowerCase() === "s");
+  if (sAt >= 0 && parts[sAt + 1]) {
+    const fromPath = resolveStationKey(decodeURIComponent(parts[sAt + 1]));
+    if (fromPath) return fromPath;
+  }
+  const params = new URLSearchParams(location.search);
+  const fromQuery = resolveStationKey(params.get("s") || params.get("station") || params.get("code") || "");
+  if (fromQuery) return fromQuery;
+  const hashToken = (location.hash || "").replace(/^#/, "");
+  if (!hashToken || authHash()) return null;
+  const fromHash = resolveStationKey(hashToken);
+  if (!fromHash || hashToken.toUpperCase() === fromHash.toUpperCase()) return null;
+  return fromHash;
+}
+
+function pendingEntryStation() {
+  return resolveStationKey(readEntryStore()) || null;
+}
+
+function syncEntryHint() {
+  const code = pendingEntryStation() || linkedStation();
+  const sub = document.querySelector("#v-login .hero-sub");
+  if (!sub || !code) return;
+  const name = STATION_NAMES[code] || STATION_QR[code] || code;
+  sub.textContent = `${name} 보관함을 인식했어요. 로그인하면 이어서 열 수 있어요.`;
+}
+
+function rememberEntryStation() {
+  const linked = linkedStation();
+  if (linked) {
+    writeEntryStore(linked);
+    state.station = linked;
+    const auth = authHash();
+    history.replaceState(null, "", auth ? `/#${auth}` : "/");
+  } else {
+    const saved = pendingEntryStation();
+    const hashed = readStationFromHash();
+    if (saved) state.station = saved;
+    else if (hashed) state.station = hashed;
+  }
+  syncEntryHint();
+}
+
+function consumeEntryStation() {
+  const code = pendingEntryStation();
+  if (code) writeEntryStore("");
+  return code;
+}
+
+async function openLinkedStation(code) {
+  const meta = STATIONS.find((s) => s.code === code);
+  if (!meta || meta.live === false) {
+    state.station = code;
+    syncUserChrome();
+    show("v-home", { tab: "home" });
+    return;
+  }
+  await enterStation(code);
+}
+
 /**
  * QR / URL / 입력에서 내부 station code(A1…) 추출
  * 인쇄용 고유번호(A1234…)와 내부 코드 모두 허용. 짧은 우연 매칭은 막음.
@@ -157,10 +233,16 @@ function parseStationCode(raw) {
     const hash = (url.hash || "").replace(/^#/, "").toUpperCase();
     const fromHash = resolveStationKey(hash);
     if (fromHash) return fromHash;
-    const q = (url.searchParams.get("station") || url.searchParams.get("code") || "").toUpperCase();
+    const q = (url.searchParams.get("s") || url.searchParams.get("station") || url.searchParams.get("code") || "").toUpperCase();
     const fromQ = resolveStationKey(q);
     if (fromQ) return fromQ;
-    for (const p of url.pathname.split("/").filter(Boolean)) {
+    const parts = url.pathname.split("/").filter(Boolean);
+    const sAt = parts.findIndex((p) => p.toLowerCase() === "s");
+    if (sAt >= 0 && parts[sAt + 1]) {
+      const fromS = resolveStationKey(parts[sAt + 1]);
+      if (fromS) return fromS;
+    }
+    for (const p of parts) {
       const hit = resolveStationKey(p);
       if (hit) return hit;
     }
@@ -1023,14 +1105,18 @@ async function login() {
     }
     applyUser(res);
     $("pw").value = "";
-    const fromHash = readStationFromHash();
-    if (fromHash) state.station = fromHash;
+    const entry = consumeEntryStation();
+    if (!entry) {
+      const fromHash = readStationFromHash();
+      if (fromHash) state.station = fromHash;
+    }
     if (authHash()) history.replaceState(null, "", location.pathname + location.search);
     syncUserChrome();
     tick();
     enteredHome = true;
     liftEnterHome();
-    show("v-home", { tab: "home" });
+    if (entry) await openLinkedStation(entry);
+    else show("v-home", { tab: "home" });
   } catch (e) {
     const firstChallenge = !!(e && e.challengeRequired && !turnstileNeeded);
     if (e && e.challengeRequired) turnstileNeeded = true;
@@ -2584,8 +2670,7 @@ function goTab(tab) {
 }
 
 // ---------- boot ----------
-const hashed = readStationFromHash();
-if (hashed) state.station = hashed;
+rememberEntryStation();
 console.info("[umbrella] backend =", getMode(), "station =", state.station);
 setTabbar(false);
 
@@ -2878,6 +2963,11 @@ setInterval(tick, 1000);
       ["v-login", "v-signup", "v-reset"].forEach((id) => {
         $(id).classList.remove("login-reveal-ready", "login-reveal-run");
       });
+      const entry = consumeEntryStation();
+      if (entry) {
+        await openLinkedStation(entry);
+        return;
+      }
       show("v-home", { tab: "home", instant: true });
       return;
     }

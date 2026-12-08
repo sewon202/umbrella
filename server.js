@@ -63,6 +63,11 @@ db.exec(`
     station    TEXT, slot INTEGER, action TEXT, student_id TEXT,
     done       INTEGER DEFAULT 0, created_at INTEGER, done_at INTEGER
   );
+  CREATE TABLE IF NOT EXISTS umbrella_tags (
+    uid        TEXT PRIMARY KEY,
+    name       TEXT,
+    created_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS device_events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     station    TEXT, slot INTEGER, kind TEXT, payload TEXT, created_at INTEGER
@@ -369,6 +374,10 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: "2mb" }));
 app.use(express.static(path.join(__dirname, "public")));
+app.get("/s/:code", (req, res, next) => {
+  if (!/^[A-Za-z0-9]{2,12}$/.test(req.params.code || "")) return next();
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
 
 function studentIdOk(value) {
   return /^\d{6,10}$/.test(String(value || "").trim());
@@ -815,6 +824,33 @@ app.post("/api/admin/students/delete", (req, res) => {
     db.exec("ROLLBACK");
     bad(res, "사용자를 삭제하지 못했어요.", 500);
   }
+});
+function normTagUid(raw) {
+  const uid = String(raw || "").toUpperCase().replace(/[^0-9A-F]/g, "");
+  if (uid.length < 4 || uid.length > 20) return "";
+  return uid;
+}
+app.get("/api/admin/umbrella-tags", (_req, res) => {
+  const tags = db.prepare("SELECT uid, name, created_at FROM umbrella_tags ORDER BY created_at DESC").all();
+  res.json({ tags });
+});
+app.post("/api/admin/umbrella-tags", (req, res) => {
+  const uid = normTagUid(req.body && req.body.uid);
+  const name = String((req.body && req.body.name) || "").trim().slice(0, 20);
+  if (!uid) return bad(res, "RFID 코드는 4~20자리 16진수예요.");
+  const n = db.prepare("SELECT COUNT(*) AS n FROM umbrella_tags").get().n;
+  const exists = db.prepare("SELECT uid FROM umbrella_tags WHERE uid = ?").get(uid);
+  if (!exists && n >= 24) return bad(res, "등록 우산은 24개까지예요.");
+  db.prepare(
+    "INSERT INTO umbrella_tags(uid, name, created_at) VALUES (?, ?, ?) ON CONFLICT(uid) DO UPDATE SET name = excluded.name"
+  ).run(uid, name, Date.now());
+  res.json({ ok: true, uid });
+});
+app.post("/api/admin/umbrella-tags/delete", (req, res) => {
+  const uid = normTagUid(req.body && req.body.uid);
+  if (!uid) return bad(res, "RFID 코드를 확인해 주세요.");
+  db.prepare("DELETE FROM umbrella_tags WHERE uid = ?").run(uid);
+  res.json({ ok: true, uid });
 });
 app.post("/api/admin/umbrella-status", (req, res) => {
   const station = toStation(req.body && req.body.station);

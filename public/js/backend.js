@@ -248,6 +248,29 @@ function applyRows(slots, rows) {
   return slots;
 }
 
+export function normalizeTagUid(raw) {
+  const uid = String(raw || "").toUpperCase().replace(/[^0-9A-F]/g, "");
+  if (uid.length < 4 || uid.length > 20) return "";
+  return uid;
+}
+
+function tagItemsFromDoc(data) {
+  const items = data && Array.isArray(data.items) ? data.items : [];
+  return items.map((item) => ({
+    uid: normalizeTagUid(item && item.uid),
+    name: String((item && item.name) || "").trim().slice(0, 20),
+    created_at: Number(item && item.created_at) || 0,
+  })).filter((item) => item.uid);
+}
+
+function packTagDoc(items) {
+  return {
+    items,
+    uids: items.map((item) => item.uid).join(","),
+    updated_at: Date.now(),
+  };
+}
+
 // ---------- 로컬(Express) 어댑터 ----------
 function createLocalBackend() {
   async function api(method, path, body, headers = {}) {
@@ -413,6 +436,9 @@ function createLocalBackend() {
       }, headers);
     },
     async setUmbrellaStatus(p) { return api("POST", "/api/admin/umbrella-status", p); },
+    async listUmbrellaTags() { return (await api("GET", "/api/admin/umbrella-tags")).tags; },
+    async addUmbrellaTag(p) { return api("POST", "/api/admin/umbrella-tags", p); },
+    async removeUmbrellaTag(uid) { return api("POST", "/api/admin/umbrella-tags/delete", { uid }); },
     async seedInventory() {},
     async fetchNextCommand(station = "A1") {
       return api("GET", `/api/device/next?station=${station}&key=${DEVICE_KEY}`);
@@ -472,6 +498,13 @@ function createFirebaseBackend() {
   };
   const docData = (d) => ({ id: d.id, ...d.data() });
   const deviceEmail = (cfg.deviceEmail || "device@umbrella.local").toLowerCase();
+  const requireDeviceUser = () => {
+    const user = requireUser();
+    if ((user.email || "").toLowerCase() !== deviceEmail) {
+      throw new Error("device 계정만 우산을 등록할 수 있어요.");
+    }
+    return user;
+  };
 
   async function collectRentals({ uid, studentId }) {
     const snaps = [];
@@ -915,6 +948,34 @@ function createFirebaseBackend() {
       return { ok: true, report: item };
     },
 
+    async listUmbrellaTags() {
+      requireUser();
+      const snap = await getDoc(doc(db, "config", "umbrella_tags"));
+      return tagItemsFromDoc(snap.exists() ? snap.data() : null);
+    },
+    async addUmbrellaTag({ uid, name }) {
+      requireDeviceUser();
+      const clean = normalizeTagUid(uid);
+      if (!clean) throw new Error("RFID 코드는 4~20자리 16진수예요.");
+      const label = String(name || "").trim().slice(0, 20);
+      const ref = doc(db, "config", "umbrella_tags");
+      const snap = await getDoc(ref);
+      const items = tagItemsFromDoc(snap.exists() ? snap.data() : null).filter((item) => item.uid !== clean);
+      items.push({ uid: clean, name: label, created_at: Date.now() });
+      if (items.length > 24) throw new Error("등록 우산은 24개까지예요.");
+      await setDoc(ref, packTagDoc(items));
+      return { ok: true, tags: items };
+    },
+    async removeUmbrellaTag(uid) {
+      requireDeviceUser();
+      const clean = normalizeTagUid(uid);
+      if (!clean) throw new Error("RFID 코드를 확인해 주세요.");
+      const ref = doc(db, "config", "umbrella_tags");
+      const snap = await getDoc(ref);
+      const items = tagItemsFromDoc(snap.exists() ? snap.data() : null).filter((item) => item.uid !== clean);
+      await setDoc(ref, packTagDoc(items));
+      return { ok: true, tags: items };
+    },
     async setUmbrellaStatus({ station, slot, status }) {
       if (!["in", "out"].includes(status)) throw new Error("status는 in/out 만 가능해요.");
       requireUser();
@@ -1110,6 +1171,9 @@ export const listStudentRentals = (p) => backend.listStudentRentals(p);
 export const getMyRentals = () => backend.getMyRentals();
 export const submitFaultReport = (p) => backend.submitFaultReport(p);
 export const setUmbrellaStatus = (p) => backend.setUmbrellaStatus(p);
+export const listUmbrellaTags = () => backend.listUmbrellaTags();
+export const addUmbrellaTag = (p) => backend.addUmbrellaTag(p);
+export const removeUmbrellaTag = (uid) => backend.removeUmbrellaTag(uid);
 export const seedInventory = () => backend.seedInventory();
 export const fetchNextCommand = (s) => backend.fetchNextCommand(s);
 export const markCommandDone = (id) => backend.markCommandDone(id);
@@ -1150,6 +1214,78 @@ function normalizeReportPhotos(raw) {
 }
 
 /** Firebase/서버 에러를 사용자용 문구로 변환 */
+export function bindUmbrellaTagEditor(root) {
+  if (!root) return { reload() {}, async addRaw() {} };
+  root.innerHTML = `
+    <div class="row">
+      <div>
+        <label>RFID 코드</label>
+        <input data-tag-uid type="text" maxlength="24" placeholder="예: A1B2C3D4" autocomplete="off">
+      </div>
+      <div>
+        <label>이름</label>
+        <input data-tag-name type="text" maxlength="20" placeholder="예: 노란 우산" autocomplete="off">
+      </div>
+      <div><button class="primary" data-tag-add type="button">등록</button></div>
+    </div>
+    <p data-tag-msg class="muted"></p>
+    <div data-tag-list>불러오는 중…</div>
+  `;
+  const uidEl = root.querySelector("[data-tag-uid]");
+  const nameEl = root.querySelector("[data-tag-name]");
+  const msg = root.querySelector("[data-tag-msg]");
+  const list = root.querySelector("[data-tag-list]");
+  const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  async function draw() {
+    msg.textContent = "";
+    try {
+      const tags = await listUmbrellaTags();
+      list.innerHTML = tags.length
+        ? `<table><thead><tr><th>코드</th><th>이름</th><th></th></tr></thead><tbody>${
+          tags.map((tag) => `<tr><td><code>${esc(tag.uid)}</code></td><td>${esc(tag.name || "-")}</td><td><button class="danger" type="button" data-del="${esc(tag.uid)}">삭제</button></td></tr>`).join("")
+        }</tbody></table>`
+        : `<p class="muted">등록된 우산이 없어요. 코드를 등록해야 반납할 수 있어요.</p>`;
+      list.querySelectorAll("button[data-del]").forEach((btn) => {
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            await removeUmbrellaTag(btn.dataset.del);
+            await draw();
+          } catch (e) {
+            msg.textContent = friendlyError(e);
+            btn.disabled = false;
+          }
+        };
+      });
+    } catch (e) {
+      list.textContent = friendlyError(e);
+    }
+  }
+  root.querySelector("[data-tag-add]").onclick = async () => {
+    msg.textContent = "";
+    try {
+      await addUmbrellaTag({ uid: uidEl.value, name: nameEl.value });
+      uidEl.value = "";
+      nameEl.value = "";
+      await draw();
+    } catch (e) {
+      msg.textContent = friendlyError(e);
+    }
+  };
+  draw();
+  return {
+    reload: draw,
+    async addRaw(uid) {
+      uidEl.value = normalizeTagUid(uid);
+      if (!uidEl.value) {
+        msg.textContent = "지금 읽힌 RFID 코드가 없어요.";
+        return;
+      }
+      nameEl.focus();
+    },
+  };
+}
+
 export function friendlyError(e) {
   const msg = `${(e && e.code) || ""} ${((e && e.message) || e || "")}`;
   if (/invalid-credential|user-not-found|wrong-password/i.test(msg)) return "학번 또는 비밀번호가 맞지 않아요.";

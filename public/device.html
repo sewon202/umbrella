@@ -73,6 +73,16 @@
   </div>
 
   <div class="card">
+    <h2>등록된 우산 RFID</h2>
+    <p class="muted">읽힌 코드를 등록해 두세요. 등록된 코드가 IR과 같이 보일 때만 우산으로 반납됩니다.</p>
+    <div class="row-actions">
+      <button class="ghost" id="btnReg1" type="button">슬롯1에 읽힌 코드 넣기</button>
+      <button class="ghost" id="btnReg2" type="button">슬롯2에 읽힌 코드 넣기</button>
+    </div>
+    <div id="tagEditor"></div>
+  </div>
+
+  <div class="card">
     <div class="row">
       <div>
         <label>station</label>
@@ -110,8 +120,8 @@
 import {
   getMode, loginDevice, openDoor, health, debugRecent, getDevicePresence,
   watchDevicePresence, watchDeviceEvents, getRecentDeviceEvent, friendlyError,
-  STATIONS, MAX_HW_SLOT, stationLabel,
-} from "/js/backend.js?v=123";
+  STATIONS, MAX_HW_SLOT, stationLabel, bindUmbrellaTagEditor,
+} from "/js/backend.js?v=130";
 
 const $ = (id) => document.getElementById(id);
 const stationsOrdered = [...STATIONS].sort((a, b) => Number(!!b.live) - Number(!!a.live));
@@ -419,9 +429,14 @@ $("station").onchange = () => {
 };
 $("slot").onchange = refreshSensorEvents;
 
+let tagEditor = null;
+$("btnReg1").onclick = () => tagEditor && tagEditor.addRaw(lastPresence && lastPresence.rfid1);
+$("btnReg2").onclick = () => tagEditor && tagEditor.addRaw(lastPresence && lastPresence.rfid2);
+
 (async () => {
   try {
     await ensureAuth();
+    tagEditor = bindUmbrellaTagEditor($("tagEditor"));
     startPresenceWatch();
   } catch (e) {
     $("msg").textContent = friendlyError(e);
