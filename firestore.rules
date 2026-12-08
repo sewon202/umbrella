@@ -27,7 +27,8 @@ service cloud.firestore {
       return signedIn() && !isDeviceAccount();
     }
     function borrowerVerified() {
-      return get(/databases/$(database)/documents/students/$(request.auth.uid)).data.get('lmsVerified', false) == true;
+      return isMaster()
+        || get(/databases/$(database)/documents/students/$(request.auth.uid)).data.get('lmsVerified', false) == true;
     }
     function validSlot(slot) {
       return slot is int && slot >= 1 && slot <= 2;

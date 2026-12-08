@@ -794,7 +794,9 @@ function createFirebaseBackend() {
         if (sSnap.exists() && unpaidView(sSnap.data().unpaidFee)) {
           throw new Error("미납액이 있어 대여할 수 없어요. 먼저 결제해 주세요.");
         }
-        if (!sSnap.exists() || sSnap.data().lmsVerified !== true) {
+        const masterRent = isLocationMasterId(sSnap.exists() ? sSnap.data().studentId : "")
+          || isLocationMasterId(String(user.email || "").split("@")[0]);
+        if (!sSnap.exists() || (!masterRent && sSnap.data().lmsVerified !== true)) {
           throw new Error("재학생 인증 후 대여해 주세요.");
         }
         const studentName = String(sSnap.data().name || "").slice(0, 40);
@@ -1304,9 +1306,9 @@ export function bindUmbrellaTagEditor(root) {
     try {
       const tags = await listUmbrellaTags();
       list.innerHTML = tags.length
-        ? `<table><thead><tr><th>RFID 코드</th><th></th></tr></thead><tbody>${
+        ? `<div class="table-scroll"><table><thead><tr><th>RFID 코드</th><th></th></tr></thead><tbody>${
           tags.map((tag) => `<tr><td><code>${esc(tag.uid)}</code></td><td><button class="danger" type="button" data-del="${esc(tag.uid)}">삭제</button></td></tr>`).join("")
-        }</tbody></table>`
+        }</tbody></table></div>`
         : `<p class="muted">등록된 우산이 없어요. 코드를 등록해야 반납할 수 있어요.</p>`;
       list.querySelectorAll("button[data-del]").forEach((btn) => {
         btn.onclick = async () => {

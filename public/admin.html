@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>관리 · Umbrella DB</title>
-<link rel="stylesheet" href="/css/admin.css?v=2">
+<link rel="stylesheet" href="/css/admin.css?v=4">
 </head>
 <body>
   <h1>우산 / 사용자 DB 관리</h1>
@@ -57,7 +57,7 @@ import {
   getMode, loginDevice, listAllUmbrellas, listStudents, listActiveRentals, listStudentRentals,
   setUmbrellaStatus, deleteStudent, seedInventory, friendlyError, stationQr, stationLabel,
   bindUmbrellaTagEditor, listTheftLogs, listRentalLogs, isLocationMasterId,
-} from "/js/backend.js?v=137";
+} from "/js/backend.js?v=139";
 
 const $ = (id) => document.getElementById(id);
 const fmt = (ts) => (ts ? new Date(ts).toLocaleString("ko-KR") : "-");
@@ -71,7 +71,7 @@ function table(headers, rows, emptyText) {
   const body = rows.length
     ? rows.map((cells) => `<tr>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")
     : `<tr><td colspan="${headers.length}">${emptyText}</td></tr>`;
-  return `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+  return `<div class="table-scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function userKey(u) {

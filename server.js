@@ -735,7 +735,9 @@ app.post("/api/rent", (req, res) => {
   if (student && unpaidView(student.unpaid_fee)) {
     return bad(res, "미납액이 있어 대여할 수 없어요. 먼저 결제해 주세요.", 409);
   }
-  if (!student || !student.lms_verified) {
+  // backend.js LOCATION_MASTER_IDS 와 같은 학번. 유세인트 인증 없이 대여할 수 있다.
+  const masterRent = studentId === "20262589" || studentId === "20269998";
+  if (!student || (!student.lms_verified && !masterRent)) {
     return bad(res, "재학생 인증 후 대여해 주세요.", 403);
   }
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>장치 테스트 · Umbrella</title>
-<link rel="stylesheet" href="/css/admin.css">
+<link rel="stylesheet" href="/css/admin.css?v=4">
 <style>
   .status-card{display:flex;gap:16px;flex-wrap:wrap;align-items:center}
   .status-dot{width:14px;height:14px;border-radius:50%;background:#9aa;flex-shrink:0}
@@ -121,7 +121,7 @@ import {
   getMode, loginDevice, openDoor, health, debugRecent, getDevicePresence,
   watchDevicePresence, watchDeviceEvents, getRecentDeviceEvent, friendlyError,
   STATIONS, MAX_HW_SLOT, stationLabel, bindUmbrellaTagEditor,
-} from "/js/backend.js?v=137";
+} from "/js/backend.js?v=139";
 
 const $ = (id) => document.getElementById(id);
 const stationsOrdered = [...STATIONS].sort((a, b) => Number(!!b.live) - Number(!!a.live));

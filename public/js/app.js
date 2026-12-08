@@ -30,7 +30,7 @@ import {
   CARD_ISSUERS,
   STATIONS,
   isLocationMasterId,
-} from "/js/backend.js?v=137";
+} from "/js/backend.js?v=139";
 import { startQrScan, stopQrScan, setTorch, getTorchOn, fitQrVideoCover } from "/js/qr-scan.js?v=60";
 import { createDoorSync } from "/js/door-sync.js?v=10";
 import {
@@ -1023,6 +1023,8 @@ function showVerifyHint() {
 }
 
 function needsStudentVerify() {
+  // 마스터·QA는 유세인트 인증 없이 대여 테스트를 할 수 있다.
+  if (isLocationMaster()) return false;
   return !!(state.user && state.user.lmsVerified !== true && !hasActiveRental());
 }
 
