@@ -217,7 +217,8 @@ async function openLinkedStation(code) {
     show("v-home", { tab: "home" });
     return;
   }
-  await enterStation(code);
+  const entered = await enterStation(code);
+  if (!entered) show("v-home", { tab: "home" });
 }
 
 /**
@@ -946,11 +947,120 @@ async function refreshInventory() {
   }
 }
 
+/** 대여소 입장 허용 반경. 실내 오차를 감안해 80m. */
+const NEAR_RADIUS_M = 80;
+/** 이 학번만 위치와 상관없이 대여함에 들어간다. 다른 계정은 넣지 않는다. */
+const LOCATION_MASTER_IDS = new Set(["20262589"]);
+/** 이보다 흐린 좌표는 대략 위치라서 80m 판정에 쓰지 않는다. */
+const NEAR_MAX_ACCURACY_M = 120;
+const NEAR_CACHE_MS = 20000;
+const NEAR_FAR_MSG = "보관함 가까이에서 다시 시도해 주세요.";
+const NEAR_PRECISE_MSG = "정밀 위치가 필요해요. 정확한 위치를 켜고 다시 시도해 주세요.";
+const NEAR_DENY_MSG = "위치 허용이 필요해요. 정확한 위치를 허용한 뒤 다시 시도해 주세요.";
+const NEAR_FAIL_MSG = "위치를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.";
+let nearFix = null;
+let nearFixPromise = null;
+let nearBannerTimer = 0;
+let nearRetryCode = "";
+
+function metersBetween(aLat, aLng, bLat, bLng) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(bLat - aLat);
+  const dLng = toRad(bLng - aLng);
+  const lat1 = toRad(aLat);
+  const lat2 = toRad(bLat);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function hideNearBanner() {
+  clearTimeout(nearBannerTimer);
+  nearBannerTimer = 0;
+  nearRetryCode = "";
+  const el = $("nearBanner");
+  if (!el) return;
+  el.hidden = true;
+  el.textContent = "";
+}
+
+function showNearBanner(message, stationCode) {
+  const el = $("nearBanner");
+  if (!el) return;
+  el.textContent = message;
+  nearRetryCode = stationCode || "";
+  el.hidden = false;
+  clearTimeout(nearBannerTimer);
+  nearBannerTimer = setTimeout(hideNearBanner, 8000);
+}
+
+/** 정밀 GPS. maximumAge 0 이라 이전에 받아 둔 대략 위치를 쓰지 않는다. */
+function readPrecisePosition() {
+  if (nearFix && Date.now() - nearFix.at < NEAR_CACHE_MS) return Promise.resolve(nearFix);
+  if (nearFixPromise) return nearFixPromise;
+  nearFixPromise = new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(Object.assign(new Error("no-geo"), { code: 0 }));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const fix = {
+          at: Date.now(),
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Number(pos.coords.accuracy),
+        };
+        nearFix = fix;
+        resolve(fix);
+      },
+      (err) => reject(err),
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 }
+    );
+  }).finally(() => {
+    nearFixPromise = null;
+  });
+  return nearFixPromise;
+}
+
+function isLocationMaster(studentId) {
+  const raw = studentId != null ? studentId : (state.user && state.user.id);
+  const id = String(raw || "").replace(/\D/g, "");
+  return LOCATION_MASTER_IDS.has(id);
+}
+
+function warmPrecisePosition() {
+  if (isLocationMaster()) return;
+  readPrecisePosition().catch(() => {});
+}
+
+async function ensureNearStation(stationCode) {
+  if (isLocationMaster()) return { ok: true };
+  const meta = STATIONS.find((s) => s.code === stationCode);
+  if (!meta || !Number.isFinite(meta.lat) || !Number.isFinite(meta.lng)) {
+    return { ok: false, message: NEAR_FAIL_MSG };
+  }
+  let fix;
+  try {
+    fix = await readPrecisePosition();
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 1) return { ok: false, message: NEAR_DENY_MSG };
+    return { ok: false, message: NEAR_FAIL_MSG };
+  }
+  if (!Number.isFinite(fix.accuracy) || fix.accuracy > NEAR_MAX_ACCURACY_M) {
+    return { ok: false, message: NEAR_PRECISE_MSG };
+  }
+  const dist = metersBetween(fix.lat, fix.lng, meta.lat, meta.lng);
+  if (dist > NEAR_RADIUS_M) return { ok: false, message: NEAR_FAR_MSG };
+  return { ok: true };
+}
+
 async function enterStation(code) {
   if (rentBlocked()) {
     syncUserChrome();
     show("v-home", { tab: "home" });
-    return;
+    return false;
   }
   const station = parseStationCode(code);
   if (!station) {
@@ -959,8 +1069,14 @@ async function enterStation(code) {
     } else {
       showQrToast("알 수 없는 대여소 코드예요.");
     }
-    return;
+    return false;
   }
+  const near = await ensureNearStation(station);
+  if (!near.ok) {
+    showNearBanner(near.message, station);
+    return false;
+  }
+  hideNearBanner();
   state.station = station;
   location.hash = station;
   state.selected = null;
@@ -974,6 +1090,7 @@ async function enterStation(code) {
   tick();
   render();
   show("v-pick");
+  return true;
 }
 
 function cleanStudentId(value) {
@@ -1114,6 +1231,9 @@ async function login() {
   const studentId = cleanStudentId($("sid").value);
   const password = $("pw").value.replace(/[\u200B-\u200D\uFEFF]/g, "");
   $("loginErr").textContent = "";
+  if ((pendingEntryStation() || linkedStation()) && !isLocationMaster(cleanStudentId($("sid").value))) {
+    warmPrecisePosition();
+  }
   if (!/^\d{6,10}$/.test(studentId)) {
     $("loginErr").textContent = "학번은 숫자 6~10자리로 입력해 주세요.";
     return;
@@ -2506,6 +2626,7 @@ function presentQr({ instant = false } = {}) {
     show("v-home", { tab: "home" });
     return;
   }
+  warmPrecisePosition();
   if (cameraIsLive()) return;
   if (qrBusy) return;
   qrBusy = true;
@@ -2562,8 +2683,16 @@ async function handleQrPayload(hit) {
 
   qrHandling = true;
   hideQrToast();
-  setQrHint("인식 완료");
+  setQrHint("위치를 확인하고 있어요");
   try {
+    const near = await ensureNearStation(station);
+    if (!near.ok) {
+      showNearBanner(near.message, station);
+      setQrHint("보관함 가까이에서 다시 비춰 주세요");
+      resetQrConfirm();
+      return;
+    }
+    setQrHint("인식 완료");
     await showQrSuccess(station);
     await closeQrCamera();
     await enterStation(station);
@@ -2581,7 +2710,7 @@ async function openCodeEntry() {
   await show("v-code", { instant: true });
 }
 
-function submitCodeEntry() {
+async function submitCodeEntry() {
   const raw = $("codeInput").value.trim();
   $("codeErr").textContent = "";
   if (!raw) {
@@ -2597,7 +2726,16 @@ function submitCodeEntry() {
     input.classList.add("shake");
     return;
   }
-  enterStation(station);
+  const button = $("codeSubmit");
+  button.disabled = true;
+  const prev = button.textContent;
+  button.textContent = "위치 확인 중…";
+  try {
+    await enterStation(station);
+  } finally {
+    button.disabled = false;
+    button.textContent = prev;
+  }
 }
 
 let mapSheetStation = null;
@@ -2962,6 +3100,20 @@ $("qrTorch").onclick = async () => {
 $("codeBack").onclick = () => presentQr({ instant: true });
 $("codeToQr").onclick = () => presentQr({ instant: true });
 $("codeSubmit").onclick = submitCodeEntry;
+$("nearBanner").onclick = async () => {
+  const code = nearRetryCode;
+  if (!code) return;
+  nearRetryCode = "";
+  clearTimeout(nearBannerTimer);
+  const el = $("nearBanner");
+  if (el) el.textContent = "위치를 확인하고 있어요";
+  nearFix = null;
+  const onQr = $("v-qr").classList.contains("on");
+  if (onQr) setQrHint("위치를 확인하고 있어요");
+  const entered = await enterStation(code);
+  if (entered && onQr) await closeQrCamera();
+  else if (onQr) setQrHint("보관함 가까이에서 다시 비춰 주세요");
+};
 $("codeInput").onkeydown = (e) => {
   if (e.key === "Enter") submitCodeEntry();
 };
