@@ -961,12 +961,11 @@ async function refreshInventory() {
 
 /** 대여소 입장 허용 반경. 실내 오차를 감안해 80m. */
 const NEAR_RADIUS_M = 80;
-/** 이보다 흐린 좌표는 대략 위치라서 80m 판정에 쓰지 않는다. */
+/** 이 안이면 정밀 위치로 보고, 더 흐리면 기본 위치 결과를 쓴다. */
 const NEAR_MAX_ACCURACY_M = 120;
 const NEAR_CACHE_MS = 20000;
 const NEAR_FAR_MSG = "보관함 가까이에서 다시 시도해 주세요.";
-const NEAR_PRECISE_MSG = "정밀 위치가 필요해요. 정확한 위치를 켜고 다시 시도해 주세요.";
-const NEAR_DENY_MSG = "위치 허용이 필요해요. 정확한 위치를 허용한 뒤 다시 시도해 주세요.";
+const NEAR_DENY_MSG = "위치 허용이 필요해요. 위치 권한을 허용한 뒤 다시 시도해 주세요.";
 const NEAR_FAIL_MSG = "위치를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.";
 let nearFix = null;
 let nearFixPromise = null;
@@ -1043,30 +1042,70 @@ function openStudentVerify() {
   if (pw) pw.focus();
 }
 
-/** 정밀 GPS. maximumAge 0 이라 이전에 받아 둔 대략 위치를 쓰지 않는다. */
-function readPrecisePosition() {
-  if (nearFix && Date.now() - nearFix.at < NEAR_CACHE_MS) return Promise.resolve(nearFix);
-  if (nearFixPromise) return nearFixPromise;
-  nearFixPromise = new Promise((resolve, reject) => {
+function requestGeo({ enableHighAccuracy, timeout, maximumAge }) {
+  return new Promise((resolve, reject) => {
     if (!navigator.geolocation) {
       reject(Object.assign(new Error("no-geo"), { code: 0 }));
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const fix = {
-          at: Date.now(),
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: Number(pos.coords.accuracy),
-        };
-        nearFix = fix;
-        resolve(fix);
-      },
+      (pos) => resolve({
+        at: Date.now(),
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: Number(pos.coords.accuracy),
+      }),
       (err) => reject(err),
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 }
+      { enableHighAccuracy, timeout, maximumAge }
     );
-  }).finally(() => {
+  });
+}
+
+function isPreciseFix(fix) {
+  return !!fix && Number.isFinite(fix.accuracy) && fix.accuracy <= NEAR_MAX_ACCURACY_M;
+}
+
+function tighterFix(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const aa = Number.isFinite(a.accuracy) ? a.accuracy : Infinity;
+  const bb = Number.isFinite(b.accuracy) ? b.accuracy : Infinity;
+  return aa <= bb ? a : b;
+}
+
+/**
+ * 정밀 위치를 먼저 받는다.
+ * 크롬은 GPS가 없는 컴퓨터에서 정밀 요청만 하면 권한을 허용해도 시간 초과(코드 3)로 실패한다.
+ * 그때는 와이파이·네트워크 기본 위치로 넘어간다.
+ */
+function readPrecisePosition() {
+  if (nearFix && Date.now() - nearFix.at < NEAR_CACHE_MS) return Promise.resolve(nearFix);
+  if (nearFixPromise) return nearFixPromise;
+  nearFixPromise = (async () => {
+    let precise = null;
+    try {
+      precise = await requestGeo({ enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+      if (isPreciseFix(precise)) {
+        nearFix = precise;
+        return precise;
+      }
+    } catch (e) {
+      if (e && e.code === 1) throw e;
+    }
+    try {
+      const basic = await requestGeo({ enableHighAccuracy: false, timeout: 8000, maximumAge: 120000 });
+      const chosen = tighterFix(precise, basic);
+      nearFix = chosen;
+      return chosen;
+    } catch (e) {
+      if (e && e.code === 1) throw e;
+      if (precise) {
+        nearFix = precise;
+        return precise;
+      }
+      throw e;
+    }
+  })().finally(() => {
     nearFixPromise = null;
   });
   return nearFixPromise;
@@ -1094,9 +1133,6 @@ async function ensureNearStation(stationCode) {
     const code = e && e.code;
     if (code === 1) return { ok: false, message: NEAR_DENY_MSG };
     return { ok: false, message: NEAR_FAIL_MSG };
-  }
-  if (!Number.isFinite(fix.accuracy) || fix.accuracy > NEAR_MAX_ACCURACY_M) {
-    return { ok: false, message: NEAR_PRECISE_MSG };
   }
   if (!master) {
     const dist = metersBetween(fix.lat, fix.lng, meta.lat, meta.lng);
