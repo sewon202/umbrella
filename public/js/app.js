@@ -1254,13 +1254,23 @@ async function ensureTurnstileToken() {
   return !!turnstileToken;
 }
 
+let turnstileMountGen = 0;
+
 /** 로그인 화면을 열 때마다 호출한다. 실패 횟수 조건으로 이 호출을 빼지 않는다. */
 async function mountTurnstile() {
   const box = $("loginChallenge");
-  if (!box || !turnstileSiteKey()) return;
+  const login = $("v-login");
+  if (!box || !login || !turnstileSiteKey()) return;
+  const gen = ++turnstileMountGen;
   box.classList.add("on");
+  box.classList.remove("is-in");
+  // 버튼 등장 470ms + 700ms. 그 다음에만 위젯을 보여 자리가 밀리지 않게 한다.
+  const hold = !prefersReducedMotion() && login.classList.contains("login-reveal-ready");
+  if (hold) await wait(1180);
+  if (gen !== turnstileMountGen || !login.classList.contains("on")) return;
+  box.classList.add("is-in");
   await waitForTurnstile();
-  if (turnstileWidgetId != null) return;
+  if (gen !== turnstileMountGen || turnstileWidgetId != null) return;
   renderTurnstile();
 }
 
@@ -3297,7 +3307,6 @@ function sessionMaybeRestorable() {
   if (!restoring) {
     if (!prefersReducedMotion()) $(bootAuth).classList.add("login-reveal-ready");
     applyShowChrome(bootAuth);
-    if (bootAuth === "v-login") mountTurnstile();
   }
 }
 

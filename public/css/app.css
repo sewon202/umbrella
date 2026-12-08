@@ -926,10 +926,17 @@ main.vt-busy > .view.vt-to[data-vt-run="1"] .vt-stagger-text[data-stagger="1"] {
 .pw-toggle .pw-eye-on { display: none; }
 .pw-toggle[aria-pressed="true"] .pw-eye-off { display: none; }
 .pw-toggle[aria-pressed="true"] .pw-eye-on { display: block; }
-/* 칸은 위젯을 붙인 뒤에만 연다. 로그인 화면을 열 때마다 mountTurnstile이 .on을 붙인다. */
+/* 칸은 위젯을 붙인 뒤에만 연다. 높이는 먼저 잡고, 로그인 등장이 끝난 뒤 .is-in에서만 보인다. */
 .login-captcha { display: none; }
-.login-captcha.on { display: block; }
-.login-captcha.on #loginTurnstile { min-height: 65px; }
+.login-captcha.on { display: block; min-height: 65px; }
+.login-captcha.on #loginTurnstile {
+  min-height: 65px;
+  opacity: 0;
+}
+.login-captcha.on.is-in #loginTurnstile {
+  opacity: 1;
+  transition: opacity 280ms ease;
+}
 
 .err {
   color: var(--err);
