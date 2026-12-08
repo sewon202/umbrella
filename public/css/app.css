@@ -926,6 +926,7 @@ main.vt-busy > .view.vt-to[data-vt-run="1"] .vt-stagger-text[data-stagger="1"] {
 .pw-toggle .pw-eye-on { display: none; }
 .pw-toggle[aria-pressed="true"] .pw-eye-off { display: none; }
 .pw-toggle[aria-pressed="true"] .pw-eye-on { display: block; }
+/* 칸은 위젯을 붙인 뒤에만 연다. 로그인 화면을 열 때마다 mountTurnstile이 .on을 붙인다. */
 .login-captcha { display: none; }
 .login-captcha.on { display: block; }
 .login-captcha.on #loginTurnstile { min-height: 65px; }
@@ -1398,6 +1399,28 @@ main.vt-busy > .view.vt-to[data-vt-run="1"] .vt-stagger-text[data-stagger="1"] {
   min-height: 54px;
   flex-shrink: 0;
 }
+/* 문 동작이 늦거나 안 될 때만. 문서 흐름 밖에 두어 위 화면을 밀지 않는다. */
+.door-assist {
+  position: fixed;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 40;
+  max-width: min(220px, 68vw);
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 8px 22px rgba(16, 24, 32, 0.14);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.door-assist[hidden] { display: none; }
 
 .footer-link {
   text-align: center;

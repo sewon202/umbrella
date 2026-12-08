@@ -261,6 +261,17 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /theft_logs/{id} {
+      allow read: if isDevice();
+      allow create: if isDevice()
+        && request.resource.data.station is string
+        && request.resource.data.slot is int
+        && request.resource.data.uid is string
+        && request.resource.data.uid.size() <= 20
+        && request.resource.data.created_at is int;
+      allow update, delete: if false;
+    }
+
     match /auth_guards/{id} {
       allow read, write: if false;
     }

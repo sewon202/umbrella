@@ -33,6 +33,12 @@
   </div>
 
   <div class="card">
+    <h2>우산 도난 로그</h2>
+    <p class="muted">보관 중인데 대여 없이 우산이 빠지면 기록해요. 코드는 그때까지 읽혀 있던 RFID입니다.</p>
+    <div id="theftBox">불러오는 중…</div>
+  </div>
+
+  <div class="card">
     <h2>활성 대여</h2>
     <div id="rentBox">불러오는 중…</div>
   </div>
@@ -44,8 +50,8 @@
 import {
   getMode, loginDevice, listAllUmbrellas, listStudents, listActiveRentals, listStudentRentals,
   setUmbrellaStatus, deleteStudent, seedInventory, friendlyError, stationQr, stationLabel,
-  bindUmbrellaTagEditor,
-} from "/js/backend.js?v=130";
+  bindUmbrellaTagEditor, listTheftLogs,
+} from "/js/backend.js?v=132";
 
 const $ = (id) => document.getElementById(id);
 const fmt = (ts) => (ts ? new Date(ts).toLocaleString("ko-KR") : "-");
@@ -101,11 +107,17 @@ async function renderHistory(user) {
 }
 
 async function loadAll() {
-  const [umbs, users, rents] = await Promise.all([
+  const [umbs, users, rents, thefts] = await Promise.all([
     listAllUmbrellas(),
     listStudents().catch(() => []),
     listActiveRentals().catch(() => []),
+    listTheftLogs().catch(() => []),
   ]);
+  $("theftBox").innerHTML = table(
+    ["시각", "대여소", "칸", "RFID"],
+    thefts.map((t) => [fmt(t.created_at), place(t.station), esc(t.slot), `<code>${esc(t.uid || "-")}</code>`]),
+    "도난 기록 없음"
+  );
 
   $("umbBox").innerHTML = table(
     ["ID", "대여소", "슬롯", "상태", "대여자", "변경"],

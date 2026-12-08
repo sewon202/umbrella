@@ -29,7 +29,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
-<link rel="stylesheet" href="/css/app.css?v=134">
+<link rel="stylesheet" href="/css/app.css?v=135">
 </head>
 <body class="auth-login no-tab">
 <main>
@@ -56,6 +56,7 @@
       <button type="button" class="pw-toggle" data-target="pw" aria-label="비밀번호 보기" aria-pressed="false"><svg class="pw-eye pw-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg><svg class="pw-eye pw-eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg></button>
     </div>
   </div>
+  <!-- 로그인 화면의 Turnstile. 실패 횟수와 관계없이 이 칸을 지우거나 숨기지 않는다. -->
   <div class="field login-captcha" id="loginChallenge">
     <div id="loginTurnstile"></div>
   </div>
@@ -653,9 +654,9 @@
   <div class="stack-gap pick-actions">
     <div class="action-stage">
       <button class="btn ui-motion ui-in action-layer" id="go" type="button" disabled>번호를 선택해 주세요</button>
-      <button class="btn ghost ui-motion ui-out action-layer" id="tagBtn" type="button" aria-hidden="true" tabindex="-1">우산을 넣었어요</button>
     </div>
   </div>
+  <button class="door-assist" id="tagBtn" type="button" hidden aria-hidden="true">우산을 넣었는데 문이 닫히지 않아요</button>
 </section>
 
 </main>
@@ -778,6 +779,6 @@
 </div>
 
 <script src="/firebase-config.js?v=4"></script>
-<script type="module" src="/js/app.js?v=173"></script>
+<script type="module" src="/js/app.js?v=176"></script>
 </body>
 </html>

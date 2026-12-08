@@ -439,6 +439,7 @@ function createLocalBackend() {
     async listUmbrellaTags() { return (await api("GET", "/api/admin/umbrella-tags")).tags; },
     async addUmbrellaTag(p) { return api("POST", "/api/admin/umbrella-tags", p); },
     async removeUmbrellaTag(uid) { return api("POST", "/api/admin/umbrella-tags/delete", { uid }); },
+    async listTheftLogs() { return (await api("GET", "/api/admin/theft-logs")).logs; },
     async seedInventory() {},
     async fetchNextCommand(station = "A1") {
       return api("GET", `/api/device/next?station=${station}&key=${DEVICE_KEY}`);
@@ -953,18 +954,22 @@ function createFirebaseBackend() {
       const snap = await getDoc(doc(db, "config", "umbrella_tags"));
       return tagItemsFromDoc(snap.exists() ? snap.data() : null);
     },
-    async addUmbrellaTag({ uid, name }) {
+    async addUmbrellaTag({ uid }) {
       requireDeviceUser();
       const clean = normalizeTagUid(uid);
       if (!clean) throw new Error("RFID 코드는 4~20자리 16진수예요.");
-      const label = String(name || "").trim().slice(0, 20);
       const ref = doc(db, "config", "umbrella_tags");
       const snap = await getDoc(ref);
       const items = tagItemsFromDoc(snap.exists() ? snap.data() : null).filter((item) => item.uid !== clean);
-      items.push({ uid: clean, name: label, created_at: Date.now() });
+      items.push({ uid: clean, name: clean, created_at: Date.now() });
       if (items.length > 24) throw new Error("등록 우산은 24개까지예요.");
       await setDoc(ref, packTagDoc(items));
       return { ok: true, tags: items };
+    },
+    async listTheftLogs() {
+      requireDeviceUser();
+      const snap = await getDocs(query(collection(db, "theft_logs"), orderBy("created_at", "desc"), limit(30)));
+      return snap.docs.map(docData);
     },
     async removeUmbrellaTag(uid) {
       requireDeviceUser();
@@ -1021,6 +1026,14 @@ function createFirebaseBackend() {
       const ref = await addDoc(collection(db, "device_events"), {
         station, slot, kind, payload: payload || {}, created_at: Date.now(),
       });
+      if (kind === "theft") {
+        await addDoc(collection(db, "theft_logs"), {
+          station,
+          slot,
+          uid: String((payload && payload.uid) || "").toUpperCase().replace(/[^0-9A-F]/g, ""),
+          created_at: Date.now(),
+        });
+      }
       if (kind === "rfid" && payload && payload.uid) {
         await setDoc(doc(db, "umbrellas", umbrellaId(station, slot)), {
           tag_uid: String(payload.uid).toUpperCase(), updated_at: Date.now(),
@@ -1174,6 +1187,7 @@ export const setUmbrellaStatus = (p) => backend.setUmbrellaStatus(p);
 export const listUmbrellaTags = () => backend.listUmbrellaTags();
 export const addUmbrellaTag = (p) => backend.addUmbrellaTag(p);
 export const removeUmbrellaTag = (uid) => backend.removeUmbrellaTag(uid);
+export const listTheftLogs = () => backend.listTheftLogs();
 export const seedInventory = () => backend.seedInventory();
 export const fetchNextCommand = (s) => backend.fetchNextCommand(s);
 export const markCommandDone = (id) => backend.markCommandDone(id);
@@ -1222,17 +1236,12 @@ export function bindUmbrellaTagEditor(root) {
         <label>RFID 코드</label>
         <input data-tag-uid type="text" maxlength="24" placeholder="예: A1B2C3D4" autocomplete="off">
       </div>
-      <div>
-        <label>이름</label>
-        <input data-tag-name type="text" maxlength="20" placeholder="예: 노란 우산" autocomplete="off">
-      </div>
       <div><button class="primary" data-tag-add type="button">등록</button></div>
     </div>
     <p data-tag-msg class="muted"></p>
     <div data-tag-list>불러오는 중…</div>
   `;
   const uidEl = root.querySelector("[data-tag-uid]");
-  const nameEl = root.querySelector("[data-tag-name]");
   const msg = root.querySelector("[data-tag-msg]");
   const list = root.querySelector("[data-tag-list]");
   const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1241,8 +1250,8 @@ export function bindUmbrellaTagEditor(root) {
     try {
       const tags = await listUmbrellaTags();
       list.innerHTML = tags.length
-        ? `<table><thead><tr><th>코드</th><th>이름</th><th></th></tr></thead><tbody>${
-          tags.map((tag) => `<tr><td><code>${esc(tag.uid)}</code></td><td>${esc(tag.name || "-")}</td><td><button class="danger" type="button" data-del="${esc(tag.uid)}">삭제</button></td></tr>`).join("")
+        ? `<table><thead><tr><th>RFID 코드</th><th></th></tr></thead><tbody>${
+          tags.map((tag) => `<tr><td><code>${esc(tag.uid)}</code></td><td><button class="danger" type="button" data-del="${esc(tag.uid)}">삭제</button></td></tr>`).join("")
         }</tbody></table>`
         : `<p class="muted">등록된 우산이 없어요. 코드를 등록해야 반납할 수 있어요.</p>`;
       list.querySelectorAll("button[data-del]").forEach((btn) => {
@@ -1264,9 +1273,8 @@ export function bindUmbrellaTagEditor(root) {
   root.querySelector("[data-tag-add]").onclick = async () => {
     msg.textContent = "";
     try {
-      await addUmbrellaTag({ uid: uidEl.value, name: nameEl.value });
+      await addUmbrellaTag({ uid: uidEl.value });
       uidEl.value = "";
-      nameEl.value = "";
       await draw();
     } catch (e) {
       msg.textContent = friendlyError(e);
@@ -1281,7 +1289,7 @@ export function bindUmbrellaTagEditor(root) {
         msg.textContent = "지금 읽힌 RFID 코드가 없어요.";
         return;
       }
-      nameEl.focus();
+      uidEl.focus();
     },
   };
 }

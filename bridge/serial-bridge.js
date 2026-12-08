@@ -274,6 +274,7 @@ async function main() {
       sendEvent(slot, "ir", { present: true, source: "sense_ir" });
     }],
     [/^EVENT\s+RETURN_OK\s+(\d+)(?:\s+(\S+))?/i, (m) => sendEvent(Number(m[1]), "return_ok", { via: "rfid_ir", ...(m[2] ? { cmd: m[2] } : {}) })],
+    [/^EVENT\s+THEFT\s+(\d+)\s+(\S+)/i, (m) => sendEvent(Number(m[1]), "theft", { uid: m[2] === "-" ? "" : m[2] })],
     [/^EVENT\s+SERVO\s+(\d+)\s+(\S+)(?:\s+(start|done)\s+(\d+)\s+(\d+))?(?:\s+(\S+))?/i, (m) => sendEvent(Number(m[1]), "servo", {
       action: m[2],
       deg: 120,

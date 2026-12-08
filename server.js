@@ -63,6 +63,13 @@ db.exec(`
     station    TEXT, slot INTEGER, action TEXT, student_id TEXT,
     done       INTEGER DEFAULT 0, created_at INTEGER, done_at INTEGER
   );
+  CREATE TABLE IF NOT EXISTS theft_logs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    station    TEXT,
+    slot       INTEGER,
+    uid        TEXT,
+    created_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS umbrella_tags (
     uid        TEXT PRIMARY KEY,
     name       TEXT,
@@ -830,6 +837,12 @@ function normTagUid(raw) {
   if (uid.length < 4 || uid.length > 20) return "";
   return uid;
 }
+app.get("/api/admin/theft-logs", (_req, res) => {
+  const logs = db.prepare(
+    "SELECT id, station, slot, uid, created_at FROM theft_logs ORDER BY created_at DESC LIMIT 30"
+  ).all();
+  res.json({ logs });
+});
 app.get("/api/admin/umbrella-tags", (_req, res) => {
   const tags = db.prepare("SELECT uid, name, created_at FROM umbrella_tags ORDER BY created_at DESC").all();
   res.json({ tags });
@@ -883,10 +896,15 @@ app.post("/api/device/event", requireDeviceKey, (req, res) => {
   const slot = toSlot(req.body && req.body.slot);
   const kind = String((req.body && req.body.kind) || "");
   const payload = (req.body && req.body.payload) || {};
-  if (!["rfid", "ir", "servo", "return_ok"].includes(kind)) {
-    return bad(res, "kind는 rfid/ir/servo/return_ok 중 하나여야 해요.");
+  if (!["rfid", "ir", "servo", "return_ok", "theft"].includes(kind)) {
+    return bad(res, "kind는 rfid/ir/servo/return_ok/theft 중 하나여야 해요.");
   }
   if (!assertSlot(res, slot)) return;
+  if (kind === "theft") {
+    db.prepare("INSERT INTO theft_logs(station, slot, uid, created_at) VALUES (?, ?, ?, ?)").run(
+      station, slot, String(payload.uid || "").toUpperCase().replace(/[^0-9A-F]/g, ""), Date.now()
+    );
+  }
   const info = q.insertEvent.run(station, slot, kind, JSON.stringify(payload), Date.now());
   if (kind === "rfid" && payload.uid) {
     // 태그는 우산을 따라 이동하므로 다른 칸에 남아 있던 같은 UID는 지운다

@@ -587,9 +587,31 @@ void waitBusyUs(unsigned long us) {
 // 0 자동, 1 열림(빨강), 2 닫힘(빨강 깜빡). 공통 애노드라 켤 때 LOW.
 uint8_t ledForce = 0;
 uint8_t ledDrawn = 0xFF;
+unsigned long theftLedUntil = 0;
+const unsigned long THEFT_LED_MS = 20000UL;
+const unsigned long THEFT_GONE_MS = 4000UL;
+String storedUid[2];
+bool theftArmed[2] = { false, false };
+bool theftHold[2] = { false, false };
+unsigned long theftGoneSince[2] = { 0, 0 };
+
+void startTheftLed() {
+  theftLedUntil = millis() + THEFT_LED_MS;
+}
 
 void showLed() {
   if (rgbBootActive) return;
+  if ((long)(theftLedUntil - millis()) > 0) {
+    const bool on = ((millis() / 80) % 2) == 0;
+    const uint8_t next = on ? 1 : 0;
+    if (next == ledDrawn) return;
+    ledDrawn = next;
+    rgbPins();
+    digitalWrite(RGB_R, on ? LOW : HIGH);
+    digitalWrite(RGB_G, HIGH);
+    digitalWrite(RGB_B, HIGH);
+    return;
+  }
   uint8_t mode = ledForce;
   if (!mode) {
     bool ready = false;
@@ -715,6 +737,9 @@ void reportEvent(const Slot& s, const char* kind, const String& extra) {
   } else if (strcmp(kind, "return_ok") == 0) {
     Serial.print("EVENT RETURN_OK "); Serial.print(s.id);
     printCmdToken(s); Serial.println();
+  } else if (strcmp(kind, "theft") == 0) {
+    Serial.print("EVENT THEFT "); Serial.print(s.id); Serial.print(' ');
+    Serial.println(extra.length() ? extra : "-");
   } else {
     Serial.print("EVENT SERVO "); Serial.print(s.id); Serial.print(' '); Serial.print(extra);
     printCmdToken(s); Serial.println();
@@ -734,6 +759,44 @@ void startWatch(Slot& s, bool isReturn) {
   Serial.println(s.id);
 }
 
+void pardonTheft(uint8_t idx) {
+  theftHold[idx] = true;
+  theftArmed[idx] = false;
+  theftGoneSince[idx] = 0;
+  storedUid[idx] = "";
+}
+
+void serviceTheft() {
+  const unsigned long now = millis();
+  for (uint8_t i = 0; i < 2; i++) {
+    if (theftHold[i] || slots[i].door != DOOR_IDLE) {
+      theftGoneSince[i] = 0;
+      continue;
+    }
+    if (umbrellaHere(slots[i])) {
+      storedUid[i] = rfidSeen[i];
+      storedUid[i].replace(":", "");
+      theftArmed[i] = true;
+      theftGoneSince[i] = 0;
+      continue;
+    }
+    if (!theftArmed[i] || irPresent(slots[i])) {
+      theftGoneSince[i] = 0;
+      continue;
+    }
+    if (!theftGoneSince[i]) theftGoneSince[i] = now;
+    if (now - theftGoneSince[i] < THEFT_GONE_MS) continue;
+    String uid = storedUid[i];
+    theftArmed[i] = false;
+    theftGoneSince[i] = 0;
+    storedUid[i] = "";
+    Serial.print("[THEFT] slot "); Serial.print(i + 1);
+    Serial.print(" uid="); Serial.println(uid.length() ? uid : "-");
+    reportEvent(slots[i], "theft", uid);
+    startTheftLed();
+  }
+}
+
 void finishWatch(Slot& s, const char* action) {
   s.door = DOOR_IDLE;
   announceServoStart(s, action);
@@ -742,6 +805,7 @@ void finishWatch(Slot& s, const char* action) {
   Serial.print("[DOOR] "); Serial.print(action); Serial.print(" slot "); Serial.println(s.id);
   reportServo(s, action, "done", sweep, t0);
   s.cmd = "";
+  theftHold[s.id - 1] = false;
 }
 
 /**
@@ -906,6 +970,7 @@ void announceServoStart(Slot& s, const char* action) {
 
 /** 장치 테스트 전용. 대여/반납 감시는 시작하지 않는다. */
 void testServo(Slot& s, bool opening, const String& cmdId) {
+  pardonTheft(s.id - 1);
   s.door = DOOR_IDLE;
   s.cmd = cmdId;
   s.irSince = 0;
@@ -917,9 +982,11 @@ void testServo(Slot& s, bool opening, const String& cmdId) {
   finishDetachedHttp();
   presenceDirty = true;
   reportServo(s, opening ? "test_open" : "test_close", "done", sweep, t0);
+  theftHold[s.id - 1] = false;
 }
 
 void executeCommand(Slot& s, bool isReturn, const String& cmdId) {
+  pardonTheft(s.id - 1);
   s.cmd = cmdId;
   const char* action = isReturn ? "open_return" : "open";
   armMotorStart(s, action);
@@ -1630,6 +1697,8 @@ void reportEventFirebase(uint8_t slotNo, const char* cmd, const char* kind, cons
     payload = String("\"uid\":{\"stringValue\":\"") + extra + "\"}";
   } else if (strcmp(kind, "return_ok") == 0) {
     payload = String("\"via\":{\"stringValue\":\"") + extra + "\"}";
+  } else if (strcmp(kind, "theft") == 0) {
+    payload = String("\"uid\":{\"stringValue\":\"") + extra + "\"}";
   } else {
     payload = String("\"action\":{\"stringValue\":\"") + extra + "\"},\"deg\":{\"integerValue\":\"" + String(DOOR_OPEN_DEG) + "\"}";
     if (phase && phase[0]) {
@@ -1648,6 +1717,15 @@ void reportEventFirebase(uint8_t slotNo, const char* cmd, const char* kind, cons
                 (cmd[0] ? "\"cmd\":{\"stringValue\":\"" + String(cmd) + "\"}," : String("")) +
                 "\"created_at\":{\"integerValue\":\"" + created + "\"}}}";
   firestoreWrite("POST", firestorePath("/device_events"), body);
+
+  if (strcmp(kind, "theft") == 0) {
+    String tbody = String("{\"fields\":{") +
+                   "\"station\":{\"stringValue\":\"" + STATION_CODE + "\"}," +
+                   "\"slot\":{\"integerValue\":\"" + String(slotNo) + "\"}," +
+                   "\"uid\":{\"stringValue\":\"" + extra + "\"}," +
+                   "\"created_at\":{\"integerValue\":\"" + created + "\"}}}";
+    firestoreWrite("POST", firestorePath("/theft_logs"), tbody);
+  }
 
   if (strcmp(kind, "rfid") == 0 && extra.length()) {
     String uid = extra;
@@ -1962,7 +2040,7 @@ void setup() {
   Serial.begin(9600);
   while (!Serial && (unsigned long)(millis() - rgbBootStart) < 3000) rgbService(20);
   rgbService(200);
-  Serial.println("[BOOT] UmbrellaLocker v48 — tags");
+  Serial.println("[BOOT] UmbrellaLocker v49 — theft");
 
   for (int i = 0; i < 2; i++) {
     pinMode(IR_PINS[i], INPUT);
@@ -2131,6 +2209,7 @@ void loop() {
   serviceClosedServos();
   serviceReaders();
   pollIrEdges();
+  serviceTheft();
   refreshTags();
   if (!isWired() && millis() - lastPollMs >= 20) {
     pollCommands();

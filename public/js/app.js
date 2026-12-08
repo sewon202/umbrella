@@ -119,8 +119,14 @@ const state = {
   tab: "home",
 };
 
-/** 반납 대기 중 수동 확인(우산을 넣었어요) resolve */
-let returnWaitResolve = null;
+/** 문 통신이 늦거나 열림·닫힘이 안 보일 때 누르는 보조 버튼 */
+let doorAssistResolve = null;
+let doorAssistMode = null;
+let doorAssistTimer = 0;
+let doorOpenedNoted = false;
+const DOOR_OPEN_ASSIST_MS = 8000;
+const DOOR_CLOSE_ASSIST_MS = 18000;
+const DOOR_CLOSE_AFTER_OK_MS = 8000;
 
 function authHash() {
   const k = (location.hash || "").replace(/^#/, "").toLowerCase();
@@ -302,16 +308,36 @@ function setMotion(el, visible, { reserve = false } = {}) {
   }
 }
 
+function hideDoorAssist() {
+  clearTimeout(doorAssistTimer);
+  doorAssistTimer = 0;
+  doorAssistMode = null;
+  const btn = $("tagBtn");
+  if (!btn) return;
+  btn.hidden = true;
+  btn.setAttribute("aria-hidden", "true");
+  btn.tabIndex = -1;
+}
+
+function showDoorAssist(mode, isReturn) {
+  const btn = $("tagBtn");
+  if (!btn) return;
+  doorAssistMode = mode;
+  btn.textContent = mode === "open"
+    ? "문이 열리지 않아요"
+    : (isReturn ? "우산을 넣었는데 문이 닫히지 않아요" : "우산을 꺼냈는데 문이 닫히지 않아요");
+  btn.hidden = false;
+  btn.setAttribute("aria-hidden", "false");
+  btn.tabIndex = 0;
+}
+
+function armDoorAssist(mode, isReturn, delayMs) {
+  clearTimeout(doorAssistTimer);
+  doorAssistTimer = setTimeout(() => showDoorAssist(mode, isReturn), delayMs);
+}
+
 function syncPickActions() {
-  const go = $("go");
-  const tag = $("tagBtn");
-  if (state.returning) {
-    setMotion(go, false, { reserve: true });
-    setMotion(tag, true, { reserve: true });
-  } else {
-    setMotion(go, true, { reserve: true });
-    setMotion(tag, false, { reserve: true });
-  }
+  setMotion($("go"), !state.returning, { reserve: true });
 }
 
 function setTabActive(tab) {
@@ -996,7 +1022,8 @@ function renderTurnstile() {
     sitekey: turnstileSiteKey(),
     theme: "light",
     language: "ko",
-    appearance: "interaction-only",
+    // always: 로그인 화면에 위젯을 항상 보여 준다. interaction-only로 되돌리면 화면에서 사라진다.
+    appearance: "always",
     callback: (token) => {
       if (gen !== turnstileGen) return;
       turnstileToken = token;
@@ -1015,9 +1042,19 @@ function renderTurnstile() {
   });
 }
 
+/** 학번을 치는 동안 이미 끝난 확인은 바로 통과한다. 아직이면 잠깐만 기다린다. */
+async function ensureTurnstileToken() {
+  if (!turnstileSiteKey() || turnstileToken) return !!turnstileToken || !turnstileSiteKey();
+  mountTurnstile();
+  const start = Date.now();
+  while (!turnstileToken && Date.now() - start < 1500) await wait(50);
+  return !!turnstileToken;
+}
+
+/** 로그인 화면을 열 때마다 호출한다. 실패 횟수 조건으로 이 호출을 빼지 않는다. */
 async function mountTurnstile() {
   const box = $("loginChallenge");
-  if (!box) return;
+  if (!box || !turnstileSiteKey()) return;
   box.classList.add("on");
   await waitForTurnstile();
   if (turnstileWidgetId != null) return;
@@ -1081,13 +1118,14 @@ async function login() {
     $("loginErr").textContent = "학번은 숫자 6~10자리로 입력해 주세요.";
     return;
   }
-  if (turnstileNeeded && !turnstileForChallenge) {
+  const button = $("loginBtn");
+  button.disabled = true;
+  if (!(await ensureTurnstileToken())) {
+    button.disabled = false;
     $("loginErr").textContent = "보안 확인을 완료해 주세요.";
     return;
   }
   const challengeAlreadyRequired = turnstileNeeded;
-  const button = $("loginBtn");
-  button.disabled = true;
   armEnterHome();
   let enteredHome = false;
   try {
@@ -1206,7 +1244,7 @@ function enterAuth(which, { instant = false } = {}) {
   if (root) root.classList.remove("login-reveal-run");
   const shown = show(id, { instant });
   playAuthReveal(id);
-  if (id === "v-login" && turnstileNeeded) mountTurnstile();
+  if (id === "v-login") mountTurnstile();
   return shown;
 }
 
@@ -1396,18 +1434,40 @@ function waitForServoStart(station, slot, sinceMs, commandId, action) {
   );
 }
 
+function bindDoorAssist(finish) {
+  doorAssistResolve = (how) => finish(how, null);
+}
+
 /** 대여: 이번 commandId 의 닫힘만 인정. 타임아웃 이벤트는 성공이 아니다. */
 function waitForRentDoorClose(station, slot, sinceMs, commandId, onBatch) {
-  return waitForMatching(station, slot, sinceMs, commandId, isRentDoorSettled, DOOR_SENSOR_TIMEOUT_MS, onBatch)
-    .then((ev) => {
-      if (!ev) return { how: "unknown", ev: null };
-      return { how: isRentDoorTimeout(ev) ? "timeout" : "sensor", ev };
+  return new Promise((resolve) => {
+    let settled = false;
+    let stop = () => {};
+    const finish = (how, ev) => {
+      if (settled) return;
+      settled = true;
+      doorAssistResolve = null;
+      hideDoorAssist();
+      clearTimeout(timer);
+      try { stop(); } catch (_) { /* ignore */ }
+      resolve({ how, ev: ev || null });
+    };
+    bindDoorAssist(finish);
+    const timer = setTimeout(() => finish("unknown", null), DOOR_SENSOR_TIMEOUT_MS);
+    stop = listenForDoor(station, (rows) => {
+      if (typeof onBatch === "function") onBatch(rows);
+      const closed = pickMatchingEvent(rows, {
+        station, slot, since: sinceMs, commandId, match: isRentDoorSettled,
+      });
+      if (!closed) return;
+      finish(isRentDoorTimeout(closed) ? "timeout" : "sensor", closed);
     });
+  });
 }
 
 /**
  * 반납: RFID+IR 인식(return_ok) 후 보드 자동닫힘(auto_close_return)까지 대기.
- * 수동 「우산을 넣었어요」는 보드 없이 닫기 위한 폴백.
+ * 문이 안 닫히면 그때만 보조 버튼을 누를 수 있다.
  */
 function waitForReturnDoorClose(station, slot, sinceMs, commandId, onBatch) {
   return new Promise((resolve) => {
@@ -1417,12 +1477,13 @@ function waitForReturnDoorClose(station, slot, sinceMs, commandId, onBatch) {
     const finish = (how, ev) => {
       if (settled) return;
       settled = true;
-      returnWaitResolve = null;
+      doorAssistResolve = null;
+      hideDoorAssist();
       clearTimeout(timer);
       try { stop(); } catch (_) { /* ignore */ }
       resolve({ how, ev: ev || null });
     };
-    returnWaitResolve = () => finish("manual", null);
+    bindDoorAssist(finish);
     const timer = setTimeout(() => finish("unknown", null), DOOR_SENSOR_TIMEOUT_MS);
     stop = listenForDoor(station, (rows) => {
       if (typeof onBatch === "function") onBatch(rows);
@@ -1431,6 +1492,8 @@ function waitForReturnDoorClose(station, slot, sinceMs, commandId, onBatch) {
       })) {
         sawReturnOk = true;
         setMsg("우산이 인식됐어요. 문이 닫힐 때까지 기다려 주세요.");
+        hideDoorAssist();
+        armDoorAssist("close", true, DOOR_CLOSE_AFTER_OK_MS);
       }
       const closed = pickMatchingEvent(rows, {
         station, slot, since: sinceMs, commandId, match: isReturnDoorSettled,
@@ -1455,6 +1518,11 @@ function applyLead(rows, note) {
     match: (row) => row && row.kind === "servo" && (servoAction(row) === "open" || servoAction(row) === "open_return"),
   });
   if (!ev) return;
+  if (!doorOpenedNoted) {
+    doorOpenedNoted = true;
+    hideDoorAssist();
+    armDoorAssist("close", state.returning, DOOR_CLOSE_ASSIST_MS);
+  }
   const next = doorSync.observe(ev, {
     recvAt: Date.now(),
     offset: note.offset,
@@ -1618,6 +1686,9 @@ async function go() {
   const params = { station: state.station, slot, studentId: state.user.id, uid: state.user.uid };
 
   state.busy = true;
+  doorOpenedNoted = false;
+  hideDoorAssist();
+  armDoorAssist("open", isReturn, DOOR_OPEN_ASSIST_MS);
   setMsg(isReturn ? "반납을 처리하는 중…" : "대여를 처리하는 중…");
   render();
 
@@ -1642,6 +1713,7 @@ async function go() {
       const how = closed.how;
       if (how === "sensor") setMsg("문이 닫히는 중이에요…");
       else if (how === "manual") setMsg("확인됐어요. 문을 닫을게요.");
+      else if (how === "assist-open") setMsg("문이 열리지 않았어요. 보관함 연결을 확인해 주세요.");
       else if (how === "timeout") setMsg("시간 안에 반납이 확인되지 않아 문이 닫혔어요. 반납 기록은 남아 있어요.");
       else setMsg("보드가 반납 완료를 확인하지 못했어요. 반납 기록은 남아 있어요.");
 
@@ -1650,7 +1722,6 @@ async function go() {
       syncPickActions();
       state.busy = false;
       state.selected = null;
-      returnWaitResolve = null;
       if (how === "sensor" || how === "manual") {
         setMsg("");
         const returnedAt = Date.now();
@@ -1712,17 +1783,19 @@ async function go() {
       const closed = await closePromise;
       const how = closed.how;
       if (how === "sensor") setMsg("우산을 꺼냈어요. 문이 닫히는 중이에요…");
+      else if (how === "manual") setMsg("확인됐어요. 문을 닫을게요.");
+      else if (how === "assist-open") setMsg("문이 열리지 않았어요. 보관함 연결을 확인해 주세요.");
 
-      if (how === "sensor") await playDoorClose(slot, closed.ev, note);
+      if (how === "sensor" || how === "manual") await playDoorClose(slot, closed.ev, note);
       await refreshInventory();
       state.busy = false;
       state.selected = null;
-      returnWaitResolve = null;
       tick();
       syncUserChrome();
       goTab("home");
       if (how === "timeout") setMsg("시간 안에 우산이 확인되지 않아 문이 닫혔어요. 대여 기록은 남아 있어요.");
-      else if (how !== "sensor") setMsg("보드가 대여 완료를 확인하지 못했어요. 대여 기록은 남아 있어요.");
+      else if (how === "assist-open") setMsg("문이 열리지 않았어요. 보관함 연결을 확인해 주세요.");
+      else if (how !== "sensor" && how !== "manual") setMsg("보드가 대여 완료를 확인하지 못했어요. 대여 기록은 남아 있어요.");
       returnUiDone = true;
     }
   } catch (e) {
@@ -1732,7 +1805,9 @@ async function go() {
   } finally {
     state.busy = false;
     state.selected = null;
-    returnWaitResolve = null;
+    hideDoorAssist();
+    doorAssistResolve = null;
+    doorOpenedNoted = false;
     if (!returnUiDone) {
       tick();
       render();
@@ -2921,8 +2996,8 @@ window.addEventListener("resize", () => {
 
 $("go").onclick = go;
 $("tagBtn").onclick = () => {
-  // 임시 수동 확인 — 보드 RFID+IR 인식이 오면 자동으로도 닫힘
-  if (typeof returnWaitResolve === "function") returnWaitResolve();
+  const how = doorAssistMode === "open" ? "assist-open" : "manual";
+  if (typeof doorAssistResolve === "function") doorAssistResolve(how);
 };
 
 window.addEventListener("hashchange", async () => {
@@ -2950,6 +3025,7 @@ setInterval(tick, 1000);
   });
   if (!prefersReducedMotion()) $(bootAuth).classList.add("login-reveal-ready");
   applyShowChrome(bootAuth);
+  if (bootAuth === "v-login") mountTurnstile();
 }
 
 // 새로고침 시 세션 복구 (Firebase Auth / 로컬 24시간)
