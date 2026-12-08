@@ -74,6 +74,7 @@ const int DOOR_CLOSED_DEG   = 140;
 const int DOOR_CLOSED_DEG_2 = 140;
 const int DOOR_OPEN_DEG     = 0;
 const unsigned long IR_HOLD_MS           = 350;    // 반납: 태그 후 IR 연속 감지
+const unsigned long RFID_LEAVE_MS        = 350;    // IR이 이 시간 비어야 재운 카드 UID를 잊는다
 const unsigned long IR_GONE_STABLE_MS    = 250;    // 대여: IR 연속 미감지
 const unsigned long OPEN_PRESENT_WAIT_MS = 700;    // 대여: 처음부터 비어 있으면 꺼냄 감지로 전환
 const unsigned long AUTO_CLOSE_DELAY_MS  = 300;    // 대여: 우산을 꺼낸 뒤 닫기까지
@@ -304,6 +305,7 @@ uint8_t tagRegN = 0;
 bool tagRegLoaded = false;
 unsigned long tagRegAt = 0;
 bool rfidLatched[2] = { false, false };
+unsigned long rfidLeaveSince[2] = { 0, 0 };
 
 void normalizeUid(const String& in, char* out, size_t n) {
   size_t j = 0;
@@ -949,10 +951,26 @@ void handleReader(Slot& s) {
   publishRfid(s, uid);
 }
 
-/** IR에서 우산이 빠지면 그 칸만 다시 한 번 읽을 수 있게 한다. */
+/** IR에서 우산이 빠진 뒤 RFID_LEAVE_MS가 지나야 그 칸을 다시 읽는다. */
 void releaseRfidLatch(uint8_t idx) {
   rfidLatched[idx] = false;
+  rfidLeaveSince[idx] = 0;
   if (rfidSeen[idx].length()) publishRfid(slots[idx], "");
+}
+
+/** 한 샘플의 IR 꺼짐은 무시한다. 카드는 이미 재운 상태라 바로 지우면 다시 못 잡는다. */
+void serviceRfidLatch() {
+  const unsigned long now = millis();
+  for (uint8_t i = 0; i < 2; i++) {
+    const bool holding = rfidLatched[i] || rfidSeen[i].length();
+    if (!holding || irPresent(slots[i])) {
+      rfidLeaveSince[i] = 0;
+      continue;
+    }
+    if (!rfidLeaveSince[i]) rfidLeaveSince[i] = now;
+    if (now - rfidLeaveSince[i] < RFID_LEAVE_MS) continue;
+    releaseRfidLatch(i);
+  }
 }
 
 /** 시리얼로만 알린다. 모터 앞에서 HTTPS를 열지 않는다. */
@@ -1880,6 +1898,7 @@ bool reportPresence() {
 
 /** IR 엣지: HTTPS 하지 않고 플래그만 — 명령 폴링을 막지 않음 */
 void pollIrEdges() {
+  serviceRfidLatch();
   const bool ir1 = irPresent(slots[0]);
   const bool ir2 = irPresent(slots[1]);
   if (!irEdgeInit) {
@@ -1895,13 +1914,11 @@ void pollIrEdges() {
   if (ir1 != lastIr1) {
     Serial.print("[IR] edge slot1 ");
     Serial.println(ir1 ? "present" : "empty");
-    if (!ir1) releaseRfidLatch(0);
     if (isWired()) { Serial.print("EVENT IR 1 "); Serial.println(ir1 ? "1" : "0"); }
   }
   if (ir2 != lastIr2) {
     Serial.print("[IR] edge slot2 ");
     Serial.println(ir2 ? "present" : "empty");
-    if (!ir2) releaseRfidLatch(1);
     if (isWired()) { Serial.print("EVENT IR 2 "); Serial.println(ir2 ? "1" : "0"); }
   }
   lastIr1 = ir1;
@@ -2040,7 +2057,7 @@ void setup() {
   Serial.begin(9600);
   while (!Serial && (unsigned long)(millis() - rgbBootStart) < 3000) rgbService(20);
   rgbService(200);
-  Serial.println("[BOOT] UmbrellaLocker v49 — theft");
+  Serial.println("[BOOT] UmbrellaLocker v50 — rfid hold");
 
   for (int i = 0; i < 2; i++) {
     pinMode(IR_PINS[i], INPUT);
