@@ -3272,17 +3272,33 @@ window.addEventListener("hashchange", async () => {
 
 setInterval(tick, 1000);
 
+function sessionMaybeRestorable() {
+  try {
+    for (const key of ["umbrella_fb_session", "umbrella_local_session"]) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const exp = JSON.parse(raw).exp || 0;
+      if (exp > Date.now()) return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
 // 첫 페인트와 맞춰 로그인/가입 셸을 바로 고정 (세션 복구 전에 버튼이 튀지 않게)
+// 저장된 세션이 있으면 Turnstile을 붙이지 않는다. 복구되면 메인으로, 아니면 그때 로그인 화면을 연다.
 {
   const bootName = authHash();
   const bootAuth = bootName === "signup" ? "v-signup" : bootName === "reset" ? "v-reset" : "v-login";
+  const restoring = bootAuth === "v-login" && sessionMaybeRestorable();
   ["v-login", "v-signup", "v-reset"].forEach((id) => {
-    $(id).classList.toggle("on", id === bootAuth);
+    $(id).classList.toggle("on", !restoring && id === bootAuth);
     $(id).classList.remove("login-reveal-ready", "login-reveal-run");
   });
-  if (!prefersReducedMotion()) $(bootAuth).classList.add("login-reveal-ready");
-  applyShowChrome(bootAuth);
-  if (bootAuth === "v-login") mountTurnstile();
+  if (!restoring) {
+    if (!prefersReducedMotion()) $(bootAuth).classList.add("login-reveal-ready");
+    applyShowChrome(bootAuth);
+    if (bootAuth === "v-login") mountTurnstile();
+  }
 }
 
 // 새로고침 시 세션 복구 (Firebase Auth / 로컬 24시간)
