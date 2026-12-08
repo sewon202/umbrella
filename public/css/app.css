@@ -983,6 +983,8 @@ main.vt-busy > .view.vt-to[data-vt-run="1"] .vt-stagger-text[data-stagger="1"] {
 
 .stack-gap { margin-top: auto; padding-top: calc(20px * var(--ui-scale)); }
 .stack-gap .btn + .btn { margin-top: calc(10px * var(--ui-scale)); }
+a.btn { display: block; box-sizing: border-box; text-align: center; text-decoration: none; }
+a.btn[hidden] { display: none; }
 /* 로그인/가입: 하단 고정 (높이는 auth-* + 인라인 --app-h로 첫 페인트부터 맞춤) */
 #v-login .stack-gap,
 #v-signup .stack-gap,
@@ -2132,7 +2134,7 @@ main.vt-busy > .view.vt-to[data-vt-run="1"] .vt-stagger-text[data-stagger="1"] {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   grid-template-rows: repeat(2, auto);
-  grid-auto-flow: column;
+  grid-auto-flow: row;
   gap: var(--gap-sm);
 }
 .map-slot {

@@ -80,6 +80,10 @@ exports.verifyStudent = onRequest(
 );
 
 const DEVICE_EMAIL = "device@umbrella.local";
+const MASTER_EMAILS = new Set([
+  "20262589@students.umbrella.app",
+  "20269998@students.umbrella.app",
+]);
 
 async function deleteInBatches(db, docs) {
   for (let i = 0; i < docs.length; i += 400) {
@@ -111,7 +115,7 @@ exports.deleteStudent = onRequest(
     try {
       const decoded = await getAuth().verifyIdToken(idToken);
       const email = String(decoded.email || "").toLowerCase();
-      if (email !== DEVICE_EMAIL) {
+      if (email !== DEVICE_EMAIL && !MASTER_EMAILS.has(email)) {
         res.status(403).json({ error: "device 계정만 사용자를 삭제할 수 있어요." });
         return;
       }

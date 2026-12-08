@@ -30,7 +30,7 @@ import {
   CARD_ISSUERS,
   STATIONS,
   isLocationMasterId,
-} from "/js/backend.js?v=134";
+} from "/js/backend.js?v=137";
 import { startQrScan, stopQrScan, setTorch, getTorchOn, fitQrVideoCover } from "/js/qr-scan.js?v=60";
 import { createDoorSync } from "/js/door-sync.js?v=10";
 import {
@@ -40,7 +40,7 @@ import {
   resizeCampusMap,
   summarizeSlots,
   plannedSlotDetail,
-} from "/js/map-view.js?v=94";
+} from "/js/map-view.js?v=95";
 import { initUiScale, updateUiScale, setShellScrollLock } from "/js/ui-scale.js?v=64";
 import {
   isRentDoorSettled,
@@ -634,6 +634,11 @@ function syncUserChrome() {
   $("homeWho").textContent = `${state.user.name}님, 안녕하세요`;
   $("setName").textContent = state.user.name;
   $("setSid").textContent = state.user.id;
+  const masterUi = isLocationMaster();
+  const masterDb = $("masterDb");
+  const masterDevice = $("masterDevice");
+  if (masterDb) masterDb.hidden = !masterUi;
+  if (masterDevice) masterDevice.hidden = !masterUi;
   renderVerifyState();
   renderPayState();
   const place = STATION_NAMES[state.station] || state.station;
@@ -959,8 +964,8 @@ async function refreshInventory() {
   }
 }
 
-/** 대여소 입장 허용 반경. 실내 오차를 감안해 80m. */
-const NEAR_RADIUS_M = 80;
+/** 대여소 입장 허용 반경. 폰이 바로 앞에서 실내 오차로 어긋나는 하한. */
+const NEAR_RADIUS_M = 50;
 /** 이 안이면 정밀 위치로 보고, 더 흐리면 기본 위치 결과를 쓴다. */
 const NEAR_MAX_ACCURACY_M = 120;
 const NEAR_CACHE_MS = 20000;
@@ -1135,8 +1140,12 @@ async function ensureNearStation(stationCode) {
     return { ok: false, message: NEAR_FAIL_MSG };
   }
   if (!master) {
-    const dist = metersBetween(fix.lat, fix.lng, meta.lat, meta.lng);
-    if (dist > NEAR_RADIUS_M) return { ok: false, message: NEAR_FAR_MSG };
+    const points = [{ lat: meta.lat, lng: meta.lng }, ...(meta.near || [])];
+    const inside = points.some((p) =>
+      Number.isFinite(p.lat) && Number.isFinite(p.lng)
+      && metersBetween(fix.lat, fix.lng, p.lat, p.lng) <= NEAR_RADIUS_M
+    );
+    if (!inside) return { ok: false, message: NEAR_FAR_MSG };
   }
   return { ok: true };
 }

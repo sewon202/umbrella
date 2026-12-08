@@ -5,6 +5,7 @@
 import { STATIONS, CAMPUS_CENTER, MAX_HW_SLOT, TOTAL_SLOTS } from "/js/backend.js?v=98";
 
 let map = null;
+let mapContainer = null;
 let overlays = {};
 let selectedCode = null;
 let onSelect = null;
@@ -112,6 +113,47 @@ function makeOverlay(station, active) {
   });
 }
 
+/** 숨겼다 다시 열면 타일만 맞고 핀은 이전 픽셀에 남는다. 핀을 누르면 다시 그려져 제자리로 돌아간다. */
+function placePins() {
+  if (!map) return;
+  for (const s of STATIONS) {
+    if (s.lat == null || s.lng == null) continue;
+    if (overlays[s.code]) overlays[s.code].setMap(null);
+    const overlay = makeOverlay(s, s.code === selectedCode);
+    overlay.setMap(map);
+    overlays[s.code] = overlay;
+  }
+}
+
+let idleRedraw = null;
+
+function settleMap() {
+  if (!map || !mapContainer) return;
+  if (mapContainer.offsetWidth < 2 || mapContainer.offsetHeight < 2) return;
+  if (idleRedraw) {
+    kakao.maps.event.removeListener(map, "idle", idleRedraw);
+    idleRedraw = null;
+  }
+  map.relayout();
+  fitCampusPins();
+  placePins();
+  idleRedraw = () => {
+    kakao.maps.event.removeListener(map, "idle", idleRedraw);
+    idleRedraw = null;
+    placePins();
+  };
+  kakao.maps.event.addListener(map, "idle", idleRedraw);
+  const center = map.getCenter();
+  if (center) map.setCenter(center);
+}
+
+function scheduleSettle() {
+  requestAnimationFrame(() => {
+    settleMap();
+    requestAnimationFrame(() => settleMap());
+  });
+}
+
 function fitCampusPins() {
   if (!map) return;
   const bounds = new kakao.maps.LatLngBounds();
@@ -148,11 +190,10 @@ export async function initCampusMap(container, { onStationSelect } = {}) {
     return null;
   }
 
+  mapContainer = container;
+
   if (map) {
-    setTimeout(() => {
-      map.relayout();
-      fitCampusPins();
-    }, 80);
+    scheduleSettle();
     return map;
   }
 
@@ -170,10 +211,7 @@ export async function initCampusMap(container, { onStationSelect } = {}) {
     overlays[s.code] = overlay;
   }
 
-  setTimeout(() => {
-    map.relayout();
-    fitCampusPins();
-  }, 100);
+  scheduleSettle();
   return map;
 }
 
@@ -204,11 +242,7 @@ export function clearStationSelection() {
 }
 
 export function resizeCampusMap() {
-  if (!map) return;
-  setTimeout(() => {
-    map.relayout();
-    fitCampusPins();
-  }, 60);
+  scheduleSettle();
 }
 
 export function summarizeSlots(slots) {

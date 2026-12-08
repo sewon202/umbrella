@@ -180,11 +180,16 @@ const LOCAL_SESSION_KEY = "umbrella_local_session";
 const FB_SESSION_KEY = "umbrella_fb_session";
 
 /**
- * code=내부키, qr=인쇄번호, lat/lng=현장 측정 좌표
+ * code=내부키, qr=인쇄번호, lat/lng=지도 핀 좌표
+ * near=핀은 그대로 두고 입장 판정에만 더하는 좌표. 핀 또는 near 중 50m 안이면 입장.
  * live=true 만 대여·반납 가능 (나머지는 추후 지원 예정)
  */
 export const STATIONS = [
-  { code: "A1", qr: "A7482", name: "형남공학관 2층 입구", lat: 37.49580, lng: 126.95648, live: true },
+  {
+    code: "A1", qr: "A7482", name: "형남공학관 2층 입구",
+    lat: 37.49580, lng: 126.95648, live: true,
+    near: [{ lat: 37.49576, lng: 126.95566 }],
+  },
   { code: "B2", qr: "B3916", name: "중앙도서관 출입구", lat: 37.49623, lng: 126.95845, live: false },
   { code: "C3", qr: "C8605", name: "학생회관 정문", lat: 37.49678, lng: 126.95683, live: false },
 ];
@@ -508,9 +513,13 @@ function createFirebaseBackend() {
   };
   const docData = (d) => ({ id: d.id, ...d.data() });
   const deviceEmail = (cfg.deviceEmail || "device@umbrella.local").toLowerCase();
+  const isStaffEmail = (email) => {
+    const e = String(email || "").toLowerCase();
+    return e === deviceEmail || isLocationMasterId(e.split("@")[0]);
+  };
   const requireDeviceUser = () => {
     const user = requireUser();
-    if ((user.email || "").toLowerCase() !== deviceEmail) {
+    if (!isStaffEmail(user.email)) {
       throw new Error("device 계정만 우산을 등록할 수 있어요.");
     }
     return user;
@@ -688,6 +697,15 @@ function createFirebaseBackend() {
     },
 
     async loginDevice(password) {
+      const current = auth.currentUser || await new Promise((resolve) => {
+        const unsub = onAuthStateChanged(auth, (user) => {
+          unsub();
+          resolve(user || null);
+        });
+      });
+      if (current && isLocationMasterId(String(current.email || "").split("@")[0])) {
+        return { ok: true, email: current.email, master: true };
+      }
       const email = cfg.deviceEmail || "device@umbrella.local";
       const STORAGE_KEY = "umbrella_device_pw";
       let pw = typeof password === "string" ? password : "";
@@ -878,7 +896,7 @@ function createFirebaseBackend() {
 
     async listStudents() {
       requireUser();
-      if ((auth.currentUser.email || "").toLowerCase() !== deviceEmail) {
+      if (!isStaffEmail(auth.currentUser.email)) {
         throw new Error("device 계정만 사용자 목록을 볼 수 있어요.");
       }
       return (await getDocs(collection(db, "students"))).docs.map((d) => ({ uid: d.id, ...d.data() }));
@@ -886,7 +904,7 @@ function createFirebaseBackend() {
 
     async deleteStudent({ uid }) {
       requireUser();
-      if ((auth.currentUser.email || "").toLowerCase() !== deviceEmail) {
+      if (!isStaffEmail(auth.currentUser.email)) {
         throw new Error("device 계정만 사용자를 삭제할 수 있어요.");
       }
       const url = cfg.deleteStudentUrl
@@ -914,7 +932,7 @@ function createFirebaseBackend() {
 
     async listActiveRentals() {
       requireUser();
-      if ((auth.currentUser.email || "").toLowerCase() !== deviceEmail) {
+      if (!isStaffEmail(auth.currentUser.email)) {
         throw new Error("device 계정만 전체 대여 목록을 볼 수 있어요.");
       }
       const q = query(
@@ -928,7 +946,7 @@ function createFirebaseBackend() {
 
     async listStudentRentals({ uid, studentId }) {
       requireUser();
-      if ((auth.currentUser.email || "").toLowerCase() !== deviceEmail) {
+      if (!isStaffEmail(auth.currentUser.email)) {
         throw new Error("device 계정만 대여 기록을 볼 수 있어요.");
       }
       return collectRentals({ uid, studentId });
@@ -1019,7 +1037,7 @@ function createFirebaseBackend() {
     async setUmbrellaStatus({ station, slot, status }) {
       if (!["in", "out"].includes(status)) throw new Error("status는 in/out 만 가능해요.");
       requireUser();
-      if ((auth.currentUser.email || "").toLowerCase() !== deviceEmail) {
+      if (!isStaffEmail(auth.currentUser.email)) {
         throw new Error("device 계정만 슬롯 상태를 바꿀 수 있어요.");
       }
       await setDoc(doc(db, "umbrellas", umbrellaId(station, slot)), {
@@ -1159,7 +1177,7 @@ function createFirebaseBackend() {
 
     async debugRecent() {
       requireUser();
-      if ((auth.currentUser.email || "").toLowerCase() !== deviceEmail) {
+      if (!isStaffEmail(auth.currentUser.email)) {
         throw new Error("device 계정만 디버그 로그를 볼 수 있어요.");
       }
       const [cmds, evs, umbs] = await Promise.all([

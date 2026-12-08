@@ -29,7 +29,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
-<link rel="stylesheet" href="/css/app.css?v=139">
+<link rel="stylesheet" href="/css/app.css?v=141">
 </head>
 <body class="auth-login no-tab">
 <button type="button" class="near-banner" id="nearBanner" hidden></button>
@@ -509,6 +509,8 @@
     </div>
   </div>
   <div class="stack-gap vt-stagger" data-stagger="4">
+    <a class="btn ghost" id="masterDb" href="/admin.html" hidden>DB 관리</a>
+    <a class="btn ghost" id="masterDevice" href="/device.html" hidden>장치 관리</a>
     <button class="btn ghost" id="settingsLogout" type="button">로그아웃</button>
   </div>
   <div class="settings-toast" id="settingsToast" hidden role="status" aria-live="polite">추후 개발 예정이에요.</div>
@@ -786,6 +788,6 @@
 </div>
 
 <script src="/firebase-config.js?v=4"></script>
-<script type="module" src="/js/app.js?v=186"></script>
+<script type="module" src="/js/app.js?v=190"></script>
 </body>
 </html>

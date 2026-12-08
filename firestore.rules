@@ -4,16 +4,27 @@ service cloud.firestore {
     function signedIn() {
       return request.auth != null;
     }
-    function isDevice() {
+    function isMaster() {
+      return signedIn()
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email.lower() == '20262589@students.umbrella.app'
+          || request.auth.token.email.lower() == '20269998@students.umbrella.app'
+        );
+    }
+    function isDeviceAccount() {
       return signedIn()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'device@umbrella.local';
+    }
+    function isDevice() {
+      return isDeviceAccount() || isMaster();
     }
     function isOwner(uid) {
       return signedIn() && request.auth.uid == uid;
     }
     function isStudent() {
-      return signedIn() && !isDevice();
+      return signedIn() && !isDeviceAccount();
     }
     function borrowerVerified() {
       return get(/databases/$(database)/documents/students/$(request.auth.uid)).data.get('lmsVerified', false) == true;
