@@ -471,7 +471,7 @@ export async function startQrScan({ onResult, onError, whenStable }) {
     const name = e && e.name;
     let msg = "카메라를 시작할 수 없어요.";
     if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-      msg = "카메라 권한이 필요해요. 브라우저에서 허용한 뒤 다시 시도해 주세요.";
+      msg = "카메라 권한이 필요해요.\n브라우저에서 허용한 뒤 다시 시도해 주세요.";
     } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
       msg = "사용 가능한 카메라가 없어요.";
     } else if (e && e.message) {

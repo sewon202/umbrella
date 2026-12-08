@@ -2305,6 +2305,8 @@ main.vt-busy > #v-qr.vt-from {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.02em;
+  line-height: 1.45;
+  white-space: pre-line;
   text-shadow: 0 1px 8px rgba(0,0,0,0.4);
 }
 .qr-top-spacer { width: 44px; height: 44px; }
@@ -2522,7 +2524,7 @@ main.vt-busy > #v-qr.vt-from {
   font-size: 13px;
   font-weight: 800;
 }
-.qr-toast-msg { flex: 1; line-height: 1.35; }
+.qr-toast-msg { flex: 1; line-height: 1.35; white-space: pre-line; }
 
 .qr-success {
   position: absolute;

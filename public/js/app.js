@@ -31,7 +31,7 @@ import {
   STATIONS,
   isLocationMasterId,
 } from "/js/backend.js?v=134";
-import { startQrScan, stopQrScan, setTorch, getTorchOn, fitQrVideoCover } from "/js/qr-scan.js?v=59";
+import { startQrScan, stopQrScan, setTorch, getTorchOn, fitQrVideoCover } from "/js/qr-scan.js?v=60";
 import { createDoorSync } from "/js/door-sync.js?v=10";
 import {
   initCampusMap,
@@ -614,7 +614,8 @@ function show(id, { tab, dir, instant } = {}) {
         const payStagger = id === "v-pay" || id === "v-pay-list";
         let cleanupMs = keys.ms;
         if (navDir === "tab-right" || navDir === "tab-left") {
-          if (payStagger) cleanupMs = 1500;
+          if (id === "v-history") cleanupMs = 2200;
+          else if (payStagger) cleanupMs = 1500;
           else if (id === "v-home") cleanupMs = 1300;
           else cleanupMs = 1150;
         }
@@ -757,7 +758,7 @@ function renderHistoryList(rows) {
   if (!box) return;
   historyRows = rows || [];
   if (!historyRows.length) {
-    box.innerHTML = `<p class="history-empty" id="historyEmpty">이용 내역이 없어요.</p>`;
+    box.innerHTML = `<p class="history-empty vt-stagger" data-stagger="3" style="animation-delay:210ms">이용 내역이 없어요.</p>`;
     return;
   }
   box.innerHTML = historyRows.map((r, i) => {
@@ -765,7 +766,8 @@ function renderHistoryList(rows) {
     const active = !(r.returned_at || r.status === "returned");
     const title = active ? "대여 중" : "반납 완료";
     const when = fmtWhen(r.returned_at || r.rented_at);
-    return `<button type="button" class="history-item" data-i="${i}">
+    const delay = 210 + Math.min(i, 24) * 48;
+    return `<button type="button" class="history-item vt-stagger" data-stagger="${3 + i}" style="animation-delay:${delay}ms" data-i="${i}">
       <span class="history-item-ico">${HISTORY_UMBRELLA_ICO}</span>
       <span class="history-item-body">
         <p class="history-item-title">${title}</p>
@@ -782,15 +784,23 @@ function renderHistoryList(rows) {
 }
 
 async function openHistory() {
-  show("v-history");
   const box = $("historyList");
-  if (box) box.innerHTML = `<p class="history-empty">불러오는 중…</p>`;
+  let rows = [];
+  let err = "";
   try {
-    const rows = await getMyRentals();
-    renderHistoryList(rows);
+    rows = await getMyRentals();
   } catch (e) {
-    if (box) box.innerHTML = `<p class="history-empty">${friendlyError(e)}</p>`;
+    err = friendlyError(e);
   }
+  if (err) {
+    if (box) {
+      box.innerHTML = `<p class="history-empty vt-stagger" data-stagger="3" style="animation-delay:210ms"></p>`;
+      box.querySelector("p").textContent = err;
+    }
+  } else {
+    renderHistoryList(rows);
+  }
+  show("v-history");
 }
 
 function openHistoryDetail(rental) {
@@ -1068,12 +1078,11 @@ function isLocationMaster(studentId) {
 }
 
 function warmPrecisePosition() {
-  if (isLocationMaster()) return;
   readPrecisePosition().catch(() => {});
 }
 
 async function ensureNearStation(stationCode) {
-  if (isLocationMaster()) return { ok: true };
+  const master = isLocationMaster();
   const meta = STATIONS.find((s) => s.code === stationCode);
   if (!meta || !Number.isFinite(meta.lat) || !Number.isFinite(meta.lng)) {
     return { ok: false, message: NEAR_FAIL_MSG };
@@ -1089,8 +1098,10 @@ async function ensureNearStation(stationCode) {
   if (!Number.isFinite(fix.accuracy) || fix.accuracy > NEAR_MAX_ACCURACY_M) {
     return { ok: false, message: NEAR_PRECISE_MSG };
   }
-  const dist = metersBetween(fix.lat, fix.lng, meta.lat, meta.lng);
-  if (dist > NEAR_RADIUS_M) return { ok: false, message: NEAR_FAR_MSG };
+  if (!master) {
+    const dist = metersBetween(fix.lat, fix.lng, meta.lat, meta.lng);
+    if (dist > NEAR_RADIUS_M) return { ok: false, message: NEAR_FAR_MSG };
+  }
   return { ok: true };
 }
 
@@ -1270,9 +1281,7 @@ async function login() {
   const studentId = cleanStudentId($("sid").value);
   const password = $("pw").value.replace(/[\u200B-\u200D\uFEFF]/g, "");
   $("loginErr").textContent = "";
-  if ((pendingEntryStation() || linkedStation()) && !isLocationMaster(cleanStudentId($("sid").value))) {
-    warmPrecisePosition();
-  }
+  if (pendingEntryStation() || linkedStation()) warmPrecisePosition();
   if (!/^\d{6,10}$/.test(studentId)) {
     $("loginErr").textContent = "학번은 숫자 6~10자리로 입력해 주세요.";
     return;
