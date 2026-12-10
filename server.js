@@ -773,32 +773,57 @@ app.post("/api/rent", (req, res) => {
   }
 });
 
-// 반납: 활성 대여가 있으면 비어 있는 칸(out) 어디에나 반납
-app.post("/api/return", (req, res) => {
+function returnTarget(req, res) {
   const station = toStation(req.body && req.body.station);
   const slot = toSlot(req.body && req.body.slot);
   const studentId = String((req.body && req.body.studentId) || "");
-  if (!slotIsManaged(station, slot)) return bad(res, "이 대여소는 준비중이에요.", 409);
-  if (!assertSlot(res, slot)) return;
-
+  if (!slotIsManaged(station, slot)) {
+    bad(res, "이 대여소는 준비중이에요.", 409);
+    return null;
+  }
+  if (!assertSlot(res, slot)) return null;
   const active = q.activeRental.get(studentId);
-  if (!active) return bad(res, "반납할 대여 정보가 없어요.", 409);
+  if (!active) {
+    bad(res, "반납할 대여 정보가 없어요.", 409);
+    return null;
+  }
   const u = q.umbrellaAt.get(station, slot);
   if (!u || u.status !== "out") {
-    return bad(res, "그 칸에는 이미 우산이 있어요. 비어 있는 칸에만 반납할 수 있어요.", 409);
+    bad(res, "그 칸에는 이미 우산이 있어요. 비어 있는 칸에만 반납할 수 있어요.", 409);
+    return null;
   }
+  return { station, slot, studentId, active };
+}
+
+// 반납 시작: 문만 연다. 우산이 IR에 잡히기 전에는 대여를 끝내지 않는다.
+app.post("/api/return", (req, res) => {
+  const target = returnTarget(req, res);
+  if (!target) return;
+  const now = Date.now();
+  const c = q.insertCommand.run(target.station, target.slot, "open_return", target.studentId, now);
+  res.json({
+    ok: true, id: Number(c.lastInsertRowid), station: target.station, slot: target.slot,
+    commandAt: now, serverNow: Date.now(),
+  });
+});
+
+// 우산이 인식된 뒤에만 반납을 확정한다.
+app.post("/api/return/commit", (req, res) => {
+  const target = returnTarget(req, res);
+  if (!target) return;
   const now = Date.now();
   db.exec("BEGIN");
   try {
-    q.setUmbrella.run("in", null, null, station, slot);
-    q.closeRental.run(now, active.id);
-    const who = q.getStudent.get(studentId);
-    q.insertRentalLog.run("return", studentId, (who && who.name) || "", station, slot, normTagUid(active.uid), now);
-    const c = q.insertCommand.run(station, slot, "open_return", studentId, now);
+    q.setUmbrella.run("in", null, null, target.station, target.slot);
+    q.closeRental.run(now, target.active.id);
+    const who = q.getStudent.get(target.studentId);
+    q.insertRentalLog.run(
+      "return", target.studentId, (who && who.name) || "",
+      target.station, target.slot, normTagUid(target.active.uid), now
+    );
     db.exec("COMMIT");
     res.json({
-      ok: true, id: Number(c.lastInsertRowid), station, slot,
-      commandAt: now, serverNow: Date.now(),
+      ok: true, station: target.station, slot: target.slot, returned_at: now, serverNow: Date.now(),
     });
   } catch (e) {
     db.exec("ROLLBACK");

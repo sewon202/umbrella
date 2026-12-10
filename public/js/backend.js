@@ -420,6 +420,10 @@ function createLocalBackend() {
       assertSlot(slot);
       return api("POST", "/api/return", { station, slot, studentId });
     },
+    async commitReturn({ station, slot, studentId }) {
+      assertSlot(slot);
+      return api("POST", "/api/return/commit", { station, slot, studentId });
+    },
     async openDoor({ station, slot, studentId, action = "open" }) {
       assertSlot(slot);
       return api("POST", "/api/open", { station, slot, studentId, action });
@@ -847,7 +851,7 @@ function createFirebaseBackend() {
       };
     },
 
-    /** 반납: 활성 대여가 있으면 비어 있는 칸(out) 어디에나 반납 */
+    /** 반납 시작: 문만 연다. 우산이 IR에 잡히기 전에는 대여를 끝내지 않는다. */
     async return({ station, slot, studentId }) {
       assertSlot(slot);
       if (!slotIsManaged(station, slot)) throw new Error("이 대여소는 준비중이에요.");
@@ -857,6 +861,29 @@ function createFirebaseBackend() {
       const uRef = doc(db, "umbrellas", umbrellaId(station, slot));
 
       const cmdId = await runTransaction(db, async (tx) => {
+        const [sSnap, uSnap] = await Promise.all([tx.get(sRef), tx.get(uRef)]);
+        const active = sSnap.exists() ? sSnap.data().activeRental : null;
+        if (!active) throw new Error("반납할 대여 정보가 없어요.");
+        const u = uSnap.exists() ? uSnap.data() : {};
+        if (u.status !== "out") {
+          throw new Error("그 칸에는 이미 우산이 있어요. 비어 있는 칸에만 반납할 수 있어요.");
+        }
+        return newCommand(tx, { station, slot, studentId, action: "open_return", now });
+      });
+
+      return { ok: true, id: cmdId, station, slot, commandAt: now, serverNow: Date.now() };
+    },
+
+    /** 우산이 인식된 뒤에만 슬롯·대여 기록을 반납으로 바꾼다. */
+    async commitReturn({ station, slot, studentId }) {
+      assertSlot(slot);
+      if (!slotIsManaged(station, slot)) throw new Error("이 대여소는 준비중이에요.");
+      const user = requireUser();
+      const now = Date.now();
+      const sRef = doc(db, "students", user.uid);
+      const uRef = doc(db, "umbrellas", umbrellaId(station, slot));
+
+      await runTransaction(db, async (tx) => {
         const [sSnap, uSnap] = await Promise.all([tx.get(sRef), tx.get(uRef)]);
         const active = sSnap.exists() ? sSnap.data().activeRental : null;
         if (!active) throw new Error("반납할 대여 정보가 없어요.");
@@ -883,11 +910,9 @@ function createFirebaseBackend() {
           uid: normalizeTagUid(active.uid),
           created_at: now,
         });
-        // 반납 전용: 보드가 RFID+IR 인식 후 자동 닫힘
-        return newCommand(tx, { station, slot, studentId, action: "open_return", now });
       });
 
-      return { ok: true, id: cmdId, station, slot, commandAt: now, serverNow: Date.now() };
+      return { ok: true, station, slot, returned_at: now, serverNow: Date.now() };
     },
 
     async openDoor({ station, slot, studentId, action = "open" }) {
@@ -1293,6 +1318,7 @@ export const recordUnpaidFee = (charge) => backend.recordUnpaidFee(charge);
 export const settleUnpaidFee = () => backend.settleUnpaidFee();
 export const rentUmbrella = (p) => backend.rent(p);
 export const returnUmbrella = (p) => backend.return(p);
+export const commitReturn = (p) => backend.commitReturn(p);
 export const openDoor = (p) => backend.openDoor(p);
 export const listStudents = () => backend.listStudents();
 export const deleteStudent = (p) => backend.deleteStudent(p);

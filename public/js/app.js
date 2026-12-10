@@ -14,6 +14,7 @@ import {
   settleUnpaidFee,
   rentUmbrella,
   returnUmbrella,
+  commitReturn,
   watchDeviceEvents,
   getAuthHeaders,
   friendlyError,
@@ -30,7 +31,7 @@ import {
   CARD_ISSUERS,
   STATIONS,
   isLocationMasterId,
-} from "/js/backend.js?v=140";
+} from "/js/backend.js?v=141";
 import { startQrScan, stopQrScan, setTorch, getTorchOn, fitQrVideoCover } from "/js/qr-scan.js?v=60";
 import { createDoorSync } from "/js/door-sync.js?v=10";
 import {
@@ -1712,8 +1713,8 @@ function waitForRentDoorClose(station, slot, sinceMs, commandId, onBatch) {
 }
 
 /**
- * 반납: RFID+IR 인식(return_ok) 후 보드 자동닫힘(auto_close_return)까지 대기.
- * 문이 안 닫히면 그때만 보조 버튼을 누를 수 있다.
+ * 반납: IR이 우산을 본 뒤(return_ok) 문이 닫힐 때까지 대기.
+ * return_ok가 없으면 대여는 끝나지 않는다.
  */
 function waitForReturnDoorClose(station, slot, sinceMs, commandId, onBatch) {
   return new Promise((resolve) => {
@@ -1727,7 +1728,7 @@ function waitForReturnDoorClose(station, slot, sinceMs, commandId, onBatch) {
       hideDoorAssist();
       clearTimeout(timer);
       try { stop(); } catch (_) { /* ignore */ }
-      resolve({ how, ev: ev || null });
+      resolve({ how, ev: ev || null, detected: sawReturnOk || how === "sensor" });
     };
     bindDoorAssist(finish);
     const timer = setTimeout(() => finish("unknown", null), DOOR_SENSOR_TIMEOUT_MS);
@@ -1961,18 +1962,29 @@ async function go() {
 
       const closed = await closePromise;
       const how = closed.how;
-      if (how === "sensor") setMsg("문이 닫히는 중이에요…");
-      else if (how === "manual") setMsg("확인됐어요. 문을 닫을게요.");
-      else if (how === "assist-open") setMsg("문이 열리지 않았어요. 보관함 연결을 확인해 주세요.");
-      else if (how === "timeout") setMsg("시간 안에 반납이 확인되지 않아 문이 닫혔어요. 반납 기록은 남아 있어요.");
-      else setMsg("보드가 반납 완료를 확인하지 못했어요. 반납 기록은 남아 있어요.");
+      const returned = how === "sensor" || closed.detected;
+      if (!returned) {
+        state.returning = false;
+        syncPickActions();
+        state.busy = false;
+        state.selected = null;
+        if (how === "assist-open") setMsg("문이 열리지 않았어요. 대여는 그대로예요.");
+        else setMsg("우산이 인식되지 않아 반납되지 않았어요. 대여는 그대로예요.");
+        try { await refreshInventory(); } catch (_) {}
+        returnUiDone = true;
+        return;
+      }
 
-      if (how === "sensor" || how === "manual") await playDoorClose(slot, closed.ev, note);
+      await commitReturn(params);
+      if (how === "sensor") setMsg("문이 닫히는 중이에요…");
+      else setMsg("우산이 확인됐어요. 반납을 마칠게요.");
+
+      if (how === "sensor" || how === "manual" || how === "timeout") await playDoorClose(slot, closed.ev, note);
       state.returning = false;
       syncPickActions();
       state.busy = false;
       state.selected = null;
-      if (how === "sensor" || how === "manual") {
+      if (returned) {
         setMsg("");
         const returnedAt = Date.now();
         const fee = returnOverdueFee(rentalSnap, returnedAt);
@@ -2009,9 +2021,6 @@ async function go() {
           fee: paid ? fee : 0,
           paymentMethod: paid,
         });
-      } else {
-        state.user.activeRental = null;
-        try { await refreshInventory(); } catch (_) {}
       }
       returnUiDone = true;
     } else {

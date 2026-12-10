@@ -3,7 +3,7 @@
 
   문은 "명령"으로만 열린다 (웹앱 대여/반납 → Firestore `commands`).
     open         대여. IR로 우산이 사라지면 잠시 후 자동 닫힘
-    open_return  반납. 1번은 IR만, 2번은 RFID와 IR이 같이 보이면 잠시 후 자동 닫힘
+    open_return  반납. RFID+IR(또는 IR만 1.8초)로 우산을 확인하면 잠시 후 자동 닫힘
   보드는 진행 상황을 `device_events` 로 올리고(open / rfid / return_ok / auto_close…)
   웹앱은 그 이벤트를 보고 문 닫힘 애니메이션·화면 전환을 맞춘다.
 
@@ -23,8 +23,7 @@
       서보는 라이브러리를 쓰지 않는다. UNO R4 Servo는 D5·D6이 타이머를 나눠
       슬롯 1을 움직이면 슬롯 2 펄스도 같이 바뀐다. 움직이는 동안 그 핀에 펄스를 보내고,
       닫힌 각도(140°)인 문만 20ms마다 그 각도를 유지한다. 열린 문은 힘을 주지 않는다.
-      RFID 둘 다 매 루프 읽는다. 부팅 때 한 번 초기화하고 안테나는 켜 둔다.
-      두 칸 모두 RFID와 IR이 같이 보여야 우산으로 본다.
+      RFID는 IR처럼 매 루프 읽는다. 부팅 때 한 번 초기화하고 안테나는 켜 둔다.
       읽을 때마다 리셋하면 카드가 사라진다. 설정 레지스터가 바뀐 칩(전압 강하 리셋)만 다시 초기화한다.
       RGB 모듈: R=A1, G=A2, B=A3 (아날로그, V=5V 공통양극).
       부팅~Wi-Fi 연결 중에만 무지개. 연결 시도가 끝나면 끔.
@@ -69,16 +68,14 @@ unsigned long rgbBootStart = 0;
 const bool IR_ACTIVE_LOW = true;
 
 // 180 끝단은 되돌아올 때 모터가 멈추는 경우가 있다.
-// 각도가 커지면 반시계. 슬롯1·슬롯2 닫힘 140. 열림은 둘 다 0.
-const int DOOR_CLOSED_DEG   = 140;
-const int DOOR_CLOSED_DEG_2 = 140;
-const int DOOR_OPEN_DEG     = 0;
+// 각도가 커지면 반시계라서, 열림 140→0(시계) / 닫힘 0→140.
+const int DOOR_CLOSED_DEG = 140;
+const int DOOR_OPEN_DEG   = 0;
 const unsigned long IR_HOLD_MS           = 350;    // 반납: 태그 후 IR 연속 감지
-const unsigned long RFID_LEAVE_MS        = 350;    // IR이 이 시간 비어야 재운 카드 UID를 잊는다
 const unsigned long IR_GONE_STABLE_MS    = 250;    // 대여: IR 연속 미감지
 const unsigned long OPEN_PRESENT_WAIT_MS = 700;    // 대여: 처음부터 비어 있으면 꺼냄 감지로 전환
-const unsigned long AUTO_CLOSE_DELAY_MS  = 300;    // 대여: 우산을 꺼낸 뒤 닫기까지
-const unsigned long RETURN_CLOSE_DELAY_MS = 1500;  // 반납: 인식 후 손을 빼고 나서 닫기
+const unsigned long RETURN_IR_ONLY_MS    = 1800;   // 반납: 태그 없이 IR만 이 시간이면 인정
+const unsigned long AUTO_CLOSE_DELAY_MS  = 1500;   // IR 상태가 바뀐 뒤 문을 닫기까지 여유
 const unsigned long OPEN_MAX_MS          = 25000;  // 안전: 강제 닫힘
 const int DOOR_STEP_DEG                   = 1;
 const unsigned long DOOR_STEP_MS          = 12;    // 140도 ≈ 1.68초. 프레임마다 1도만 움직인다.
@@ -297,44 +294,6 @@ bool irPresent(const Slot& s) {
   return IR_ACTIVE_LOW ? (v == LOW) : (v == HIGH);
 }
 
-// 등록된 우산 코드. 콜론 없는 대문자 16진수. DB config/umbrella_tags 의 uids.
-const uint8_t TAG_MAX = 24;
-const uint8_t TAG_LEN = 21;
-char tagReg[TAG_MAX][TAG_LEN];
-uint8_t tagRegN = 0;
-bool tagRegLoaded = false;
-unsigned long tagRegAt = 0;
-bool rfidLatched[2] = { false, false };
-unsigned long rfidLeaveSince[2] = { 0, 0 };
-
-void normalizeUid(const String& in, char* out, size_t n) {
-  size_t j = 0;
-  for (unsigned i = 0; i < in.length() && j + 1 < n; i++) {
-    char c = in[i];
-    if (c == ':' || c == '-' || c == ' ') continue;
-    if (c >= 'a' && c <= 'f') c = (char)(c - 'a' + 'A');
-    if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) continue;
-    out[j++] = c;
-  }
-  out[j] = 0;
-}
-
-bool tagRegistered(const String& uid) {
-  char key[TAG_LEN];
-  normalizeUid(uid, key, sizeof key);
-  if (!key[0]) return false;
-  for (uint8_t i = 0; i < tagRegN; i++) {
-    if (strcmp(tagReg[i], key) == 0) return true;
-  }
-  return false;
-}
-
-/** 우산은 등록된 RFID와 IR이 동시에 있을 때만. */
-bool umbrellaHere(const Slot& s) {
-  const String& uid = rfidSeen[s.id - 1];
-  return irPresent(s) && uid.length() > 0 && tagRegistered(uid);
-}
-
 Slot* slotByNo(int n) {
   return (n == 1 || n == 2) ? &slots[n - 1] : nullptr;
 }
@@ -435,50 +394,30 @@ void printReaderTag(uint8_t index) {
   Serial.print("[RFID] RFID"); Serial.print(index + 1);
 }
 
-void printRfidStatus(uint8_t index) {
-  ssAllHigh();
-  byte ver = rfidDev[index].PCD_ReadRegister(MFRC522::VersionReg);
-  if (!chipAnswers(ver)) ver = rfidDev[index].PCD_ReadRegister(MFRC522::VersionReg);
-  printReaderTag(index);
-  Serial.print(" ver=0x");
-  Serial.print(ver, HEX);
-  if (chipAnswers(ver)) Serial.println(" 연결됨");
-  else Serial.println(" — 칩 응답 없음 (3.3V/SCK/MOSI/MISO/SS/RST)");
-}
-
-/**
- * 응답이 없을 때만 칩을 다시 초기화한다.
- * 안테나 비트나 설정값이 한 번 어긋났다고 리셋하면(RST 펄스) 그 리더는 카드를 못 읽는다.
- * RFID1에서 그 로그가 매초 반복되면 이쪽이다.
- */
+/** 리셋됐거나 응답하지 않는 리더만 다시 초기화한다. 정상인 리더와 안테나는 건드리지 않는다. */
 void checkReader(uint8_t index) {
   ReaderHealth& h = readerHealth[index];
   h.checkedAt = millis();
-  ssAllHigh();
-  MFRC522& reader = rfidDev[index];
-  byte ver = reader.PCD_ReadRegister(MFRC522::VersionReg);
-  if (!chipAnswers(ver)) ver = reader.PCD_ReadRegister(MFRC522::VersionReg);
-  if (!chipAnswers(ver)) {
-    if (h.chipOk) {
-      printReaderTag(index);
-      Serial.println(" 응답 없음 → 다시 초기화");
+  if (h.chipOk) {
+    uint8_t r = inspectReader(index);
+    if (r != READER_OK) r = inspectReader(index);  // 한 번 더 읽어 SPI 잡음은 넘긴다
+    if (r == READER_OK) return;
+    if (r == READER_ODD) {
+      if (millis() - h.oddWindowAt > 60000UL) { h.oddWindowAt = millis(); h.oddResets = 0; }
+      if (++h.oddResets > 3) {
+        h.sigCheck = false;
+        printReaderTag(index); Serial.println(" 설정값이 계속 바뀜 — 설정 점검 끔 (안테나·응답 점검은 유지)");
+        return;
+      }
     }
-    ver = initReader(index, false);
-    printRfidStatus(index);
-    rememberReader(index, ver);
-    return;
+    printReaderTag(index); Serial.println(r == READER_GONE ? " 응답 없음 → 다시 초기화" : " 리셋됨 → 다시 초기화");
   }
-  // 안테나가 꺼진 것은 고장이 아니다. 두 리더를 동시에 켜면 전파가 겹쳐 1번만 카드를 못 읽는다.
-  // 버전(0xB2)은 안테나 없이 읽히므로, 연결됨이어도 카드는 안 읽힐 수 있다.
-  if (!h.sigCheck) return;
-  byte now[RFID_SIG_N];
-  readSignature(index, now);
-  if (memcmp(now, h.sig, RFID_SIG_N) == 0) return;
-  readSignature(index, now);
-  if (memcmp(now, h.sig, RFID_SIG_N) == 0) return;
-  memcpy(h.sig, now, RFID_SIG_N);
-  if (h.oddResets < 255) h.oddResets++;
-  if (h.oddResets > 3) h.sigCheck = false;
+  const byte ver = initReader(index, false);
+  if (chipAnswers(ver) != h.chipOk) {
+    printReaderTag(index); Serial.print(" ver=0x"); Serial.print(ver, HEX);
+    Serial.println(chipAnswers(ver) ? " 연결됨" : " — 칩 응답 없음");
+  }
+  rememberReader(index, ver);
 }
 
 /** 문이 움직인 뒤: 응답하던 리더만 점검한다. 없는 칩 재시도는 주기 점검에 맡긴다. */
@@ -511,14 +450,14 @@ void initAllReaders() {
   pinMode(RST_PINS[1], OUTPUT);
   digitalWrite(RST_PINS[0], HIGH);
   digitalWrite(RST_PINS[1], HIGH);
-  rememberReader(0, ver0);
-  rememberReader(1, ver1);
-  rfidDev[0].PCD_SetAntennaGain(MFRC522::RxGain_max);
-  rfidDev[1].PCD_SetAntennaGain(MFRC522::RxGain_max);
-  rfidDev[0].PCD_AntennaOn();
-  rfidDev[1].PCD_AntennaOn();
-  printRfidStatus(0);
-  printRfidStatus(1);
+  const byte vers[2] = { ver0, ver1 };
+  for (uint8_t i = 0; i < 2; i++) {
+    rememberReader(i, vers[i]);
+    Serial.print("[BOOT] RFID"); Serial.print(i + 1); Serial.print(" ver=0x");
+    Serial.print(vers[i], HEX);
+    if (!chipAnswers(vers[i])) Serial.print(" — 칩 응답 없음 (3.3V/SCK/MOSI/MISO/SS/RST)");
+    Serial.println();
+  }
   readerHealth[1].checkedAt = millis() - RFID_CHECK_MS / 2;  // 두 리더 점검 시점을 엇갈린다
 }
 
@@ -544,28 +483,15 @@ int angleToUs(int angle) {
   return SERVO_MIN_US + (long)(SERVO_MAX_US - SERVO_MIN_US) * angle / 180;
 }
 
-int closedAngle(uint8_t index) {
-  return index == 1 ? DOOR_CLOSED_DEG_2 : DOOR_CLOSED_DEG;
-}
-
-unsigned long slotSweepMs(uint8_t index) {
-  int travel = closedAngle(index) - DOOR_OPEN_DEG;
-  if (travel < 0) travel = -travel;
-  return (unsigned long)(travel / DOOR_STEP_DEG) * DOOR_STEP_MS;
-}
-
-/**
- * 닫힌 문 유지 펄스. 11월 26일까지는 인터럽트를 끄지 않았고 두 리더가 카드를 읽었다.
- * 12월 3일에 펄스 동안 인터럽트를 끄면서(약 2ms) 1번부터 카드가 빠지기 시작했다.
- * 문은 20ms마다 같은 각도를 받고, 그 사이 150µs는 전류가 겹치지 않게 비운다.
- */
+/** 이 슬롯만 한 프레임. 펄스 폭이 흔들리면 문이 튀므로 그 구간만 인터럽트를 막는다. */
 void pulseServo(uint8_t index) {
   if (!ENABLE_SERVO) return;
   const int us = angleToUs(slots[index].angle);
+  noInterrupts();
   digitalWrite(SERVO_PINS[index], HIGH);
   delayMicroseconds(us);
   digitalWrite(SERVO_PINS[index], LOW);
-  delayMicroseconds(150);
+  interrupts();
 }
 
 /** 닫힌 슬롯만 유지 펄스. 카드 SPI 도중에는 호출하지 않는다. */
@@ -574,7 +500,7 @@ void serviceClosedServos() {
   if (millis() - lastHoldFrameMs < 20) return;
   bool pulsed = false;
   for (uint8_t i = 0; i < 2; i++) {
-    if (slots[i].angle != closedAngle(i)) continue;
+    if (slots[i].angle != DOOR_CLOSED_DEG) continue;
     pulseServo(i);
     pulsed = true;
   }
@@ -589,36 +515,14 @@ void waitBusyUs(unsigned long us) {
 // 0 자동, 1 열림(빨강), 2 닫힘(빨강 깜빡). 공통 애노드라 켤 때 LOW.
 uint8_t ledForce = 0;
 uint8_t ledDrawn = 0xFF;
-unsigned long theftLedUntil = 0;
-const unsigned long THEFT_LED_MS = 20000UL;
-const unsigned long THEFT_GONE_MS = 4000UL;
-String storedUid[2];
-bool theftArmed[2] = { false, false };
-bool theftHold[2] = { false, false };
-unsigned long theftGoneSince[2] = { 0, 0 };
-
-void startTheftLed() {
-  theftLedUntil = millis() + THEFT_LED_MS;
-}
 
 void showLed() {
   if (rgbBootActive) return;
-  if ((long)(theftLedUntil - millis()) > 0) {
-    const bool on = ((millis() / 80) % 2) == 0;
-    const uint8_t next = on ? 1 : 0;
-    if (next == ledDrawn) return;
-    ledDrawn = next;
-    rgbPins();
-    digitalWrite(RGB_R, on ? LOW : HIGH);
-    digitalWrite(RGB_G, HIGH);
-    digitalWrite(RGB_B, HIGH);
-    return;
-  }
   uint8_t mode = ledForce;
   if (!mode) {
     bool ready = false;
     for (uint8_t i = 0; i < 2; i++) {
-      if (umbrellaHere(slots[i])) ready = true;
+      if (rfidSeen[i].length() && irPresent(slots[i])) ready = true;
     }
     mode = ready ? 3 : 0;
   }
@@ -672,7 +576,7 @@ unsigned long moveDoor(Slot& s, int target) {
     const unsigned long frameStart = micros();
     pulseServo(s.id - 1);
     const uint8_t other = s.id == 1 ? 1 : 0;
-    if (slots[other].angle == closedAngle(other)) pulseServo(other);
+    if (slots[other].angle == DOOR_CLOSED_DEG) pulseServo(other);
     lastHoldFrameMs = millis();
     if (!armed) {
       armed = true;
@@ -698,7 +602,7 @@ unsigned long openDoor(Slot& s) {
 unsigned long closeDoor(Slot& s) {
   ledForce = 2;
   showLed();
-  const unsigned long sweepMs = moveDoor(s, closedAngle(s.id - 1));
+  const unsigned long sweepMs = moveDoor(s, DOOR_CLOSED_DEG);
   ledForce = 0;
   checkReadersAfterMove();
   return sweepMs;
@@ -739,9 +643,6 @@ void reportEvent(const Slot& s, const char* kind, const String& extra) {
   } else if (strcmp(kind, "return_ok") == 0) {
     Serial.print("EVENT RETURN_OK "); Serial.print(s.id);
     printCmdToken(s); Serial.println();
-  } else if (strcmp(kind, "theft") == 0) {
-    Serial.print("EVENT THEFT "); Serial.print(s.id); Serial.print(' ');
-    Serial.println(extra.length() ? extra : "-");
   } else {
     Serial.print("EVENT SERVO "); Serial.print(s.id); Serial.print(' '); Serial.print(extra);
     printCmdToken(s); Serial.println();
@@ -761,44 +662,6 @@ void startWatch(Slot& s, bool isReturn) {
   Serial.println(s.id);
 }
 
-void pardonTheft(uint8_t idx) {
-  theftHold[idx] = true;
-  theftArmed[idx] = false;
-  theftGoneSince[idx] = 0;
-  storedUid[idx] = "";
-}
-
-void serviceTheft() {
-  const unsigned long now = millis();
-  for (uint8_t i = 0; i < 2; i++) {
-    if (theftHold[i] || slots[i].door != DOOR_IDLE) {
-      theftGoneSince[i] = 0;
-      continue;
-    }
-    if (umbrellaHere(slots[i])) {
-      storedUid[i] = rfidSeen[i];
-      storedUid[i].replace(":", "");
-      theftArmed[i] = true;
-      theftGoneSince[i] = 0;
-      continue;
-    }
-    if (!theftArmed[i] || irPresent(slots[i])) {
-      theftGoneSince[i] = 0;
-      continue;
-    }
-    if (!theftGoneSince[i]) theftGoneSince[i] = now;
-    if (now - theftGoneSince[i] < THEFT_GONE_MS) continue;
-    String uid = storedUid[i];
-    theftArmed[i] = false;
-    theftGoneSince[i] = 0;
-    storedUid[i] = "";
-    Serial.print("[THEFT] slot "); Serial.print(i + 1);
-    Serial.print(" uid="); Serial.println(uid.length() ? uid : "-");
-    reportEvent(slots[i], "theft", uid);
-    startTheftLed();
-  }
-}
-
 void finishWatch(Slot& s, const char* action) {
   s.door = DOOR_IDLE;
   announceServoStart(s, action);
@@ -807,7 +670,6 @@ void finishWatch(Slot& s, const char* action) {
   Serial.print("[DOOR] "); Serial.print(action); Serial.print(" slot "); Serial.println(s.id);
   reportServo(s, action, "done", sweep, t0);
   s.cmd = "";
-  theftHold[s.id - 1] = false;
 }
 
 /**
@@ -818,30 +680,35 @@ void finishWatch(Slot& s, const char* action) {
 void updateWatch(Slot& s, bool canMove) {
   if (s.door == DOOR_IDLE) return;
   const unsigned long now = millis();
+  const bool present = irPresent(s);
   const bool isReturn = s.door >= RET_WAIT_DETECT;
 
   if (now - s.openedAt >= OPEN_MAX_MS) {
+    // 반납은 return_ok가 나기 전에는 확정되지 않는다. 시간이 지나면 문만 닫는다.
     if (canMove) finishWatch(s, isReturn ? "auto_close_return_timeout" : "auto_close_timeout");
     return;
   }
 
   switch (s.door) {
     case RET_WAIT_DETECT: {
-      if (!umbrellaHere(s)) { s.irSince = 0; return; }
+      if (!present) { s.irSince = 0; return; }
       if (!s.irSince) s.irSince = now;
-      if (now - s.irSince < IR_HOLD_MS) return;
+      const unsigned long held = now - s.irSince;
+      const bool byTag = s.rfidOk && held >= IR_HOLD_MS;
+      const bool byIrOnly = held >= RETURN_IR_ONLY_MS;
+      if (!byTag && !byIrOnly) return;
       Serial.print("[DOOR] return detected slot "); Serial.println(s.id);
-      reportEvent(s, "return_ok", "rfid_ir");
+      reportEvent(s, "return_ok", byTag ? "rfid_ir" : "ir");
       s.door = RET_WAIT_DELAY;
       s.stateAt = now;
       return;
     }
     case RET_WAIT_DELAY:
-      if (canMove && now - s.stateAt >= RETURN_CLOSE_DELAY_MS) finishWatch(s, "auto_close_return");
+      if (canMove && now - s.stateAt >= AUTO_CLOSE_DELAY_MS) finishWatch(s, "auto_close_return");
       return;
 
     case RENT_WAIT_PRESENT:
-      if (umbrellaHere(s)) {
+      if (present) {
         Serial.print("[DOOR] umbrella present slot "); Serial.println(s.id);
         s.door = RENT_WAIT_GONE;
         s.irSince = 0;
@@ -852,7 +719,7 @@ void updateWatch(Slot& s, bool canMove) {
       }
       return;
     case RENT_WAIT_GONE:
-      if (umbrellaHere(s)) { s.irSince = 0; return; }
+      if (present) { s.irSince = 0; return; }
       if (!s.irSince) s.irSince = now;
       if (now - s.irSince >= IR_GONE_STABLE_MS) {
         Serial.print("[DOOR] umbrella gone slot "); Serial.println(s.id);
@@ -861,7 +728,7 @@ void updateWatch(Slot& s, bool canMove) {
       }
       return;
     case RENT_WAIT_DELAY:
-      if (umbrellaHere(s)) {       // 다시 넣음 → 꺼냄 대기로 복귀
+      if (present) {               // 다시 넣음 → 꺼냄 대기로 복귀
         s.door = RENT_WAIT_GONE;
         s.irSince = 0;
         return;
@@ -878,11 +745,20 @@ void serviceDoors() {
 }
 
 /**
- * 새 카드만 한 번 읽는다. 읽은 뒤 슬립이면 우산이 IR에서 빠질 때까지 다시 깨우지 않는다.
+ * WUPA 한 번으로 새 카드(IDLE)와 읽은 뒤 재운 카드(HALT)를 모두 깨운다.
+ * REQA를 먼저 보내면 빈 리더에서 25ms 타임아웃을 한 번 더 기다린다.
+ * 앞의 레지스터 세 줄은 PICC_IsNewCardPresent가 요청 전에 하는 준비와 같다.
  */
 bool readPresentCard(MFRC522& reader) {
   ssAllHigh();
-  return reader.PICC_IsNewCardPresent() && reader.PICC_ReadCardSerial();
+  reader.PCD_WriteRegister(MFRC522::TxModeReg, 0x00);
+  reader.PCD_WriteRegister(MFRC522::RxModeReg, 0x00);
+  reader.PCD_WriteRegister(MFRC522::ModWidthReg, 0x26);
+  byte atqa[2];
+  byte sz = sizeof(atqa);
+  const MFRC522::StatusCode st = reader.PICC_WakeupA(atqa, &sz);
+  if (st != MFRC522::STATUS_OK && st != MFRC522::STATUS_COLLISION) return false;
+  return reader.PICC_ReadCardSerial();
 }
 
 void publishRfid(Slot& s, const String& uid) {
@@ -899,10 +775,7 @@ void publishRfid(Slot& s, const String& uid) {
     Serial.println(uid.length() ? uid : "-");
   }
   if (!uid.length()) return;
-  if (!tagRegistered(uid)) {
-    Serial.print("[RFID] 미등록 "); Serial.println(uid);
-  }
-  if (s.door == RET_WAIT_DETECT && !s.rfidOk && tagRegistered(uid)) {
+  if (s.door == RET_WAIT_DETECT && !s.rfidOk) {
     s.rfidOk = true;
     reportEvent(s, "rfid", uid);
     return;
@@ -913,28 +786,20 @@ void publishRfid(Slot& s, const String& uid) {
   }
 }
 
-/** 두 리더를 같이 읽는다. 1번을 건너뛰면 2번 카드 읽기도 멈춘다. */
+/** IR과 같이 항상 읽는다. 칩을 리셋하거나 안테나를 끄지 않는다. */
 void handleReader(Slot& s) {
   if (s.senseRfid && millis() - s.senseRfidAt > SENSE_RFID_MS) {
     Serial.print("[RFID] sense timeout slot "); Serial.println(s.id);
     s.senseRfid = false;
   }
   const uint8_t idx = s.id - 1;
-  if (rfidLatched[idx]) return;
   MFRC522& reader = rfidDev[idx];
   bool ok = readPresentCard(reader);
-  // 안테나가 꺼져 있으면 리셋하지 않고 켠 뒤 한 번만 더 읽는다.
-  if (!ok) {
-    ssAllHigh();
-    byte tx = reader.PCD_ReadRegister(MFRC522::TxControlReg);
-    if ((tx & 0x03) != 0x03) {
-      reader.PCD_AntennaOn();
-      reader.PCD_SetAntennaGain(MFRC522::RxGain_max);
-      ok = readPresentCard(reader);
-    } else if (rfidSeen[idx].length()) {
-      checkReader(idx);
-      ok = readPresentCard(reader);
-    }
+  // 카드가 보이던 중에 읽기가 실패하면, 칩이 리셋된 것인지 먼저 본다.
+  // 600ms 건강 점검보다 놓침 타이머가 빨라서, 전압이 흔들리면 있는 카드를 지운다.
+  if (!ok && rfidSeen[idx].length()) {
+    checkReader(idx);
+    ok = readPresentCard(reader);
   }
   if (!ok) {
     if (rfidSeen[idx].length()) {
@@ -947,30 +812,7 @@ void handleReader(Slot& s) {
   const String uid = uidToString(reader.uid);
   reader.PICC_HaltA();
   reader.PCD_StopCrypto1();
-  rfidLatched[idx] = true;
   publishRfid(s, uid);
-}
-
-/** IR에서 우산이 빠진 뒤 RFID_LEAVE_MS가 지나야 그 칸을 다시 읽는다. */
-void releaseRfidLatch(uint8_t idx) {
-  rfidLatched[idx] = false;
-  rfidLeaveSince[idx] = 0;
-  if (rfidSeen[idx].length()) publishRfid(slots[idx], "");
-}
-
-/** 한 샘플의 IR 꺼짐은 무시한다. 카드는 이미 재운 상태라 바로 지우면 다시 못 잡는다. */
-void serviceRfidLatch() {
-  const unsigned long now = millis();
-  for (uint8_t i = 0; i < 2; i++) {
-    const bool holding = rfidLatched[i] || rfidSeen[i].length();
-    if (!holding || irPresent(slots[i])) {
-      rfidLeaveSince[i] = 0;
-      continue;
-    }
-    if (!rfidLeaveSince[i]) rfidLeaveSince[i] = now;
-    if (now - rfidLeaveSince[i] < RFID_LEAVE_MS) continue;
-    releaseRfidLatch(i);
-  }
 }
 
 /** 시리얼로만 알린다. 모터 앞에서 HTTPS를 열지 않는다. */
@@ -980,7 +822,7 @@ void announceServoStart(Slot& s, const char* action) {
   Serial.print(' ');
   Serial.print(action);
   Serial.print(" start ");
-  Serial.print(slotSweepMs(s.id - 1));
+  Serial.print(SERVO_SWEEP_MS);
   Serial.print(" 0");
   printCmdToken(s);
   Serial.println();
@@ -988,7 +830,6 @@ void announceServoStart(Slot& s, const char* action) {
 
 /** 장치 테스트 전용. 대여/반납 감시는 시작하지 않는다. */
 void testServo(Slot& s, bool opening, const String& cmdId) {
-  pardonTheft(s.id - 1);
   s.door = DOOR_IDLE;
   s.cmd = cmdId;
   s.irSince = 0;
@@ -1000,11 +841,9 @@ void testServo(Slot& s, bool opening, const String& cmdId) {
   finishDetachedHttp();
   presenceDirty = true;
   reportServo(s, opening ? "test_open" : "test_close", "done", sweep, t0);
-  theftHold[s.id - 1] = false;
 }
 
 void executeCommand(Slot& s, bool isReturn, const String& cmdId) {
-  pardonTheft(s.id - 1);
   s.cmd = cmdId;
   const char* action = isReturn ? "open_return" : "open";
   armMotorStart(s, action);
@@ -1391,8 +1230,8 @@ void serviceSensorsIfIdle() {
 }
 
 void pauseNet() {
-  serviceSensorsIfIdle();
   serviceClosedServos();
+  serviceSensorsIfIdle();
   for (Slot& s : slots) updateWatch(s, false);
   if (!ssl.available()) delay(1);
 }
@@ -1610,40 +1449,6 @@ bool firebaseLogin(bool force = false) {
   return true;
 }
 
-void parseTagList(const String& csv) {
-  tagRegN = 0;
-  int i = 0;
-  while (i < (int)csv.length() && tagRegN < TAG_MAX) {
-    int comma = csv.indexOf(',', i);
-    if (comma < 0) comma = csv.length();
-    String part = csv.substring(i, comma);
-    part.trim();
-    normalizeUid(part, tagReg[tagRegN], TAG_LEN);
-    if (tagReg[tagRegN][0]) tagRegN++;
-    i = comma + 1;
-  }
-  tagRegLoaded = true;
-  tagRegAt = millis();
-  Serial.print("[TAG] 등록 우산 "); Serial.println(tagRegN);
-}
-
-/** config/umbrella_tags 의 uids. 비어 있으면 등록된 우산이 없는 것이다. */
-void refreshTags() {
-  if (!ENABLE_WIFI || isWired()) return;
-  if (WiFi.status() != WL_CONNECTED) return;
-  if (tagRegLoaded && millis() - tagRegAt < 60000UL) return;
-  static unsigned long failAt = 0;
-  if (!tagRegLoaded && failAt && millis() - failAt < 15000UL) return;
-  if (!firebaseLogin()) { failAt = millis(); return; }
-  String resp;
-  if (!httpsRequest("firestore.googleapis.com", "GET",
-                    firestorePath("/config/umbrella_tags"), "", idToken, resp, 8000)) {
-    failAt = millis();
-    return;
-  }
-  parseTagList(fieldValue(resp, "uids", "stringValue", 0, (int)resp.length()));
-}
-
 bool firestoreWrite(const char* method, const String& path, const String& body) {
   if (!firebaseLogin()) return false;
   String resp;
@@ -1672,10 +1477,10 @@ void postServoStartAsync(Slot& s, const char* action) {
                 "\"payload\":{\"mapValue\":{\"fields\":{" +
                 "\"action\":{\"stringValue\":\"" + action + "\"}," +
                 "\"phase\":{\"stringValue\":\"start\"}," +
-                "\"move_ms\":{\"integerValue\":\"" + String(slotSweepMs(s.id - 1)) + "\"}," +
+                "\"move_ms\":{\"integerValue\":\"" + String(SERVO_SWEEP_MS) + "\"}," +
                 "\"since_start_ms\":{\"integerValue\":\"0\"}," +
                 "\"align\":{\"stringValue\":\"motor\"}," +
-                "\"deg\":{\"integerValue\":\"" + String(closedAngle(s.id - 1)) + "\"}}}}," +
+                "\"deg\":{\"integerValue\":\"" + String(DOOR_CLOSED_DEG) + "\"}}}}," +
                 (s.cmd.length() ? "\"cmd\":{\"stringValue\":\"" + s.cmd + "\"}," : String("")) +
                 "\"created_at\":{\"integerValue\":\"" + created + "\"}}}";
   const String path = firestorePath("/device_events");
@@ -1715,8 +1520,6 @@ void reportEventFirebase(uint8_t slotNo, const char* cmd, const char* kind, cons
     payload = String("\"uid\":{\"stringValue\":\"") + extra + "\"}";
   } else if (strcmp(kind, "return_ok") == 0) {
     payload = String("\"via\":{\"stringValue\":\"") + extra + "\"}";
-  } else if (strcmp(kind, "theft") == 0) {
-    payload = String("\"uid\":{\"stringValue\":\"") + extra + "\"}";
   } else {
     payload = String("\"action\":{\"stringValue\":\"") + extra + "\"},\"deg\":{\"integerValue\":\"" + String(DOOR_OPEN_DEG) + "\"}";
     if (phase && phase[0]) {
@@ -1735,15 +1538,6 @@ void reportEventFirebase(uint8_t slotNo, const char* cmd, const char* kind, cons
                 (cmd[0] ? "\"cmd\":{\"stringValue\":\"" + String(cmd) + "\"}," : String("")) +
                 "\"created_at\":{\"integerValue\":\"" + created + "\"}}}";
   firestoreWrite("POST", firestorePath("/device_events"), body);
-
-  if (strcmp(kind, "theft") == 0) {
-    String tbody = String("{\"fields\":{") +
-                   "\"station\":{\"stringValue\":\"" + STATION_CODE + "\"}," +
-                   "\"slot\":{\"integerValue\":\"" + String(slotNo) + "\"}," +
-                   "\"uid\":{\"stringValue\":\"" + extra + "\"}," +
-                   "\"created_at\":{\"integerValue\":\"" + created + "\"}}}";
-    firestoreWrite("POST", firestorePath("/theft_logs"), tbody);
-  }
 
   if (strcmp(kind, "rfid") == 0 && extra.length()) {
     String uid = extra;
@@ -1898,7 +1692,6 @@ bool reportPresence() {
 
 /** IR 엣지: HTTPS 하지 않고 플래그만 — 명령 폴링을 막지 않음 */
 void pollIrEdges() {
-  serviceRfidLatch();
   const bool ir1 = irPresent(slots[0]);
   const bool ir2 = irPresent(slots[1]);
   if (!irEdgeInit) {
@@ -2057,14 +1850,14 @@ void setup() {
   Serial.begin(9600);
   while (!Serial && (unsigned long)(millis() - rgbBootStart) < 3000) rgbService(20);
   rgbService(200);
-  Serial.println("[BOOT] UmbrellaLocker v50 — rfid hold");
+  Serial.println("[BOOT] UmbrellaLocker v37 — close delay 1.5s");
 
   for (int i = 0; i < 2; i++) {
     pinMode(IR_PINS[i], INPUT);
     if (ENABLE_SERVO) {
       pinMode(SERVO_PINS[i], OUTPUT);
       digitalWrite(SERVO_PINS[i], LOW);
-      slots[i].angle = closedAngle(i);
+      slots[i].angle = DOOR_CLOSED_DEG;
     }
     slots[i].id = i + 1;
   }
@@ -2078,8 +1871,6 @@ void setup() {
     rgbEnd();
     Serial.println("[BOOT] WiFi 미설정 — USB bridge 로만 동작");
   }
-  printRfidStatus(0);
-  printRfidStatus(1);
   Serial.print("[BOOT] ready station="); Serial.println(STATION_CODE);
 }
 
@@ -2215,19 +2006,17 @@ extern "C" void runSensorFuzz(uint32_t n) {
 #endif
 
 void loop() {
+  serviceClosedServos();
   showLed();
   pollSerial();
   updateLinkMode();
-  // 서보 펄스 전에 두 리더를 읽는다. 펄스 직후 첫 리더(1번)만 놓치는 것을 막는다.
   for (Slot& s : slots) {
     updateWatch(s, true);
     handleReader(s);
+    serviceClosedServos();  // 리더 한 번(최대 ~30ms)마다 닫힌 문 유지 펄스
   }
-  serviceClosedServos();
   serviceReaders();
   pollIrEdges();
-  serviceTheft();
-  refreshTags();
   if (!isWired() && millis() - lastPollMs >= 20) {
     pollCommands();
     lastPollMs = millis();
